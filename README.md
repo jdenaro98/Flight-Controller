@@ -1,0 +1,49 @@
+# Flight Controller
+
+A from-scratch quadcopter flight controller. Flight software is written in Rust
+(Embassy, no RTOS), control and estimation are designed and verified in
+Simulink, and the hardware is meant to be swappable: the flight software never
+knows which board or sensors it is running on.
+
+Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
+
+## Layout
+
+| Folder | What lives there |
+|---|---|
+| `docs/` | Roadmap, interface control documents (`icd/`), design decisions (`decisions/`) |
+| `models/` | Simulink: `plant/` (vehicle, motors, sensors), `gnc/` (estimator, controllers, mixer), `test-vectors/` (exported data the Rust tests replay) |
+| `fsw/` | Rust flight software, one Cargo workspace |
+| `fsw/crates/fc-msgs` | Message types from the ICDs, shared by everything |
+| `fsw/crates/fc-hal` | Traits a board must provide (IMU, GPS, motors, ...) |
+| `fsw/crates/fc-core` | Estimation, control, mixing, modes. No hardware access; runs on a laptop |
+| `fsw/crates/fc-drivers` | Sensor drivers on top of `embedded-hal`, portable across chips |
+| `fsw/crates/fc-params` | Runtime parameters: airframe, sensor orientation, gains |
+| `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
+| `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |
+| `hw/<board>` | CubeMX `.ioc` used to plan pins and clocks. Code generation is not used |
+| `tools/` | Ground-side tools: parameter upload, log parsing, ... |
+
+## Getting started
+
+1. Install Rust: <https://rustup.rs>. The pinned toolchain and the
+   `thumbv7em-none-eabihf` target install automatically from
+   `fsw/rust-toolchain.toml`.
+2. Install probe-rs for flashing and logs: <https://probe.rs/docs/getting-started/installation/>.
+3. Host crates (build and test on your machine):
+   ```sh
+   cd fsw
+   cargo test
+   ```
+4. Flash the Nucleo (plug in the ST-LINK USB port):
+   ```sh
+   cd fsw/boards/nucleo-h723zg
+   cargo run --release
+   ```
+   The three user LEDs cycle and `NUCLEO-H723ZG up` prints in the terminal.
+
+## Using CubeMX
+
+Open `hw/nucleo-h723zg/FlightController.ioc` to plan pin assignments or check
+the clock tree, then copy those choices into `fsw/boards/nucleo-h723zg`. Don't
+press "Generate Code"; if you do, `.gitignore` keeps the output out of git.

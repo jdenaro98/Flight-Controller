@@ -1,0 +1,35 @@
+# Rust
+target/
+**/*.rs.bk
+
+# CubeMX: the .ioc is kept as the pin/clock plan only. If you press
+# "Generate Code" by accident, keep the output out of git.
+hw/**/Core/
+hw/**/Drivers/
+hw/**/Middlewares/
+hw/**/cmake/
+hw/**/CMakeLists.txt
+hw/**/CMakePresets.json
+hw/**/*.ld
+hw/**/.cproject
+hw/**/.project
+hw/**/.mxproject
+hw/**/.settings/
+hw/**/.vscode/
+hw/**/stm32cubeide-export.json
+
+# Simulink / MATLAB build and cache output
+*.slxc
+*.asv
+*.autosave
+slprj/
+*_ert_rtw/
+*_grt_rtw/
+codegen/
+*.mexmaci64
+*.mexmaca64
+
+# OS / editors
+.DS_Store
+.idea/
+*.swp

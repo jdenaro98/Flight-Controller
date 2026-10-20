@@ -1,0 +1,11 @@
+[package]
+name = "sil"
+description = "Software-in-the-loop harness: runs fc-core on the host against the Simulink models"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fc-core.workspace = true
+fc-msgs.workspace = true

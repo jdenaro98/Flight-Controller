@@ -1,0 +1,8 @@
+[package]
+name = "fc-params"
+description = "Parameter store and airframe/sensor configuration"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]

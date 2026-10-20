@@ -1,0 +1,8 @@
+[package]
+name = "fc-drivers"
+description = "Sensor drivers written against embedded-hal traits"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]

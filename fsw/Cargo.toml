@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fc-msgs",
+    "crates/fc-hal",
+    "crates/fc-core",
+    "crates/fc-drivers",
+    "crates/fc-params",
+    "sil",
+    "boards/nucleo-h723zg",
+]
+# `cargo build` / `cargo test` from fsw/ only touches the host-buildable crates.
+# Board crates are built from their own folder, where .cargo/config.toml sets
+# the target and the probe-rs runner.
+default-members = [
+    "crates/fc-msgs",
+    "crates/fc-hal",
+    "crates/fc-core",
+    "crates/fc-drivers",
+    "crates/fc-params",
+    "sil",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+fc-msgs = { path = "crates/fc-msgs" }
+fc-hal = { path = "crates/fc-hal" }
+fc-core = { path = "crates/fc-core" }
+fc-drivers = { path = "crates/fc-drivers" }
+fc-params = { path = "crates/fc-params" }
+
+[profile.dev]
+# Unoptimized embedded Rust is very slow and large; keep debug info but optimize.
+opt-level = 1
+debug = 2
+
+[profile.release]
+debug = 2
+lto = "fat"
+codegen-units = 1
+opt-level = 3

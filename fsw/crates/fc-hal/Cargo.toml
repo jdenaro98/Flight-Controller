@@ -1,0 +1,9 @@
+[package]
+name = "fc-hal"
+description = "Traits a board must implement for the flight software"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fc-msgs.workspace = true

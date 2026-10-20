@@ -1,0 +1,10 @@
+[package]
+name = "fc-core"
+description = "Flight software apps: estimation, control, mixing, modes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fc-msgs.workspace = true
+fc-hal.workspace = true
