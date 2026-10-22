@@ -1,0 +1,74 @@
+function buses = define_buses()
+%DEFINE_BUSES Create the Simulink.Bus objects shared by the plant and harness models.example.
+%   Assigns BodyWrench, EnvState, PlantTruth and VehicleState in the base
+%   workspace (where Simulink resolves bus types) and also returns them in a
+%   struct. Field names, units and frames follow ICD-000, ICD-002 and ICD-006.
+%   Everything is double (plant precision) except time stamps and flags.
+
+buses.BodyWrench = makeBus('Body-frame force and moment at the CG (ICD-006)', {
+    el('force_b',  3, 'N')
+    el('moment_b', 3, 'N*m')
+    });
+
+buses.EnvState = makeBus('Environment seen by the vehicle (ICD-006)', {
+    el('g_n',         3, 'm/s^2')
+    el('wind_n',      3, 'm/s')
+    el('rho',         1, 'kg/m^3')
+    el('pressure_pa', 1, 'Pa')
+    el('temp_k',      1, 'K')
+    el('mag_n',       3, 'G')
+    });
+
+buses.PlantTruth = makeBus('Truth signals for sensor models and tests (ICD-006)', {
+    el('t_s',              1, 's')
+    el('specific_force_b', 3, 'm/s^2')
+    el('rate_b',           3, 'rad/s')
+    el('ang_accel_b',      3, 'rad/s^2')
+    el('q_nb',             4, '')
+    el('pos_n',            3, 'm')
+    el('vel_n',            3, 'm/s')
+    el('on_ground',        1, '', 'boolean')
+    });
+
+% ICD-002 VehicleState. The flight core uses single; the plant's truth copy
+% is double and gets cast at the truth/estimate switch in the harness.
+buses.VehicleState = makeBus('Vehicle state, truth copy from the plant (ICD-002)', {
+    el('t_us',        1, 'us', 'uint64')
+    el('q_nb',        4, '')
+    el('rate_b',      3, 'rad/s')
+    el('ang_accel_b', 3, 'rad/s^2')
+    el('accel_n',     3, 'm/s^2')
+    el('vel_n',       3, 'm/s')
+    el('pos_n',       3, 'm')
+    el('gyro_bias_b', 3, 'rad/s')
+    el('att_valid',   1, '', 'boolean')
+    el('vel_valid',   1, '', 'boolean')
+    el('pos_valid',   1, '', 'boolean')
+    el('alt_valid',   1, '', 'boolean')
+    el('att_std_rad', 1, 'rad')
+    el('pos_std_m',   3, 'm')
+    el('on_ground',   1, '', 'boolean')
+    });
+
+names = fieldnames(buses);
+for k = 1:numel(names)
+    assignin('base', names{k}, buses.(names{k}));
+end
+end
+
+function b = makeBus(description, elements)
+b = Simulink.Bus;
+b.Description = description;
+b.Elements = vertcat(elements{:});
+end
+
+function e = el(name, dims, unit, dtype)
+if nargin < 4
+    dtype = 'double';
+end
+e = Simulink.BusElement;
+e.Name = name;
+e.Dimensions = dims;
+e.DataType = dtype;
+e.Unit = unit;
+end
