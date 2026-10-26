@@ -13,7 +13,7 @@ the same change that adds or bumps a tool or a dependency.
 | `thumbv7em-none-eabihf` target | matches rustc | Cortex-M7 firmware | Automatic from `fsw/rust-toolchain.toml` | MIT OR Apache-2.0 |
 | `rustfmt`, `clippy` | matches rustc | Formatting, lints | Automatic from `fsw/rust-toolchain.toml` | MIT OR Apache-2.0 |
 | `llvm-tools` (optional) | matches rustc | `llvm-size` / `llvm-nm` to check where sections landed | `rustup component add llvm-tools` | Apache-2.0 WITH LLVM-exception |
-| probe-rs | not yet installed | Flashing over the Nucleo's ST-LINK, defmt logs (`cargo run`) | <https://probe.rs/docs/getting-started/installation/> | MIT OR Apache-2.0 |
+| probe-rs | 0.32.0 | Flashing over the Nucleo's ST-LINK, defmt logs (`cargo run`) | <https://probe.rs/docs/getting-started/installation/> | MIT OR Apache-2.0 |
 | STM32CubeMX (optional) | | Planning pins and clocks in `hw/*/*.ioc`; no code generation | <https://www.st.com/stm32cubemx> | ST proprietary, free |
 | MATLAB / Simulink | | Models in `models/` | MathWorks | Commercial |
 
