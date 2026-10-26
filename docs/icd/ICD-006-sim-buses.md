@@ -18,16 +18,32 @@ Producer: `plant_propulsion` (later summed with any other body-fixed force sourc
 Aero drag and ground contact are **not** in this bus; `plant_6dof` computes those itself because they depend on its own states.
 
 ## EnvState
-Producer: `plant_environment`. Consumer: `plant_6dof`, `plant_propulsion` (air density, later), `sensor_models`.
+Producer: `plant_environment` (input: `KinematicState` from `plant_6dof`). Consumer: `plant_6dof`, `plant_propulsion` (air density, when `pp.sim.rho_scaling` is on), `sensor_models`.
+
+Home is a parameter of `plant_environment` (`envp.home`, `models/plant/environment_params.m`), not a bus field: Seattle, `lat_rad`/`lon_rad` (WGS-84, rad, ICD-000) and two altitudes. `alt_m` is above the WGS-84 ellipsoid, as in ICD-000 LLA and ICD-002 `HomePosition`. `alt_msl_m` (50 m) is above mean sea level, which ISA needs. They are linked by the EGM96 geoid height at home: `alt_m = alt_msl_m + geoid_n_m`, with `geoid_n_m` = −22.41 m in Seattle. `pos_n` is relative to home and the ground plane is at home altitude, so altitude MSL is `h = envp.home.alt_msl_m − pos_n(3)`.
 
 | Field | Type | Unit | Frame | Notes |
 |-------|------|------|-------|-------|
-| `g_n` | double[3] | m/s² | N | Gravity vector. Constant `[0, 0, 9.80665]` to start |
-| `wind_n` | double[3] | m/s | N | Mean wind plus turbulence (Dryden in M3). Zeros to start |
-| `rho` | double | kg/m³ | | Air density. 1.225 to start (ISA sea level) |
-| `pressure_pa` | double | Pa | | Static pressure at the vehicle's altitude (for the baro model). ISA from `pos_n(3)` and a home altitude |
-| `temp_k` | double | K | | Ambient temperature. 288.15 to start |
-| `mag_n` | double[3] | G | N | Earth magnetic field at home. Constant vector to start (fill from the WMM for your location) |
+| `g_n` | double[3] | m/s² | N | Gravity vector. Constant `[0, 0, 9.80665]` |
+| `wind_n` | double[3] | m/s | N | Constant mean wind (`envp.wind.mean_n`, zero by default) plus optional Dryden turbulence (MIL-F-8785C low-altitude, off by default). Turbulence is generated in body axes and rotated to N with `q_nb`; its filters use airspeed `max(|vel_n − mean wind|, 1 m/s)` and height above home clamped to 10–1000 ft |
+| `rho` | double | kg/m³ | | Air density, ISA troposphere at `h`: `P/(R·T)` |
+| `pressure_pa` | double | Pa | | Static pressure, ISA troposphere at `h` (for the baro model) |
+| `temp_k` | double | K | | Ambient temperature, ISA troposphere at `h` |
+| `mag_n` | double[3] | G | N | Earth magnetic field at home. Constant vector from WMM2025 at the home location and date, hard-coded in `environment_params.m` (recompute when home changes, and yearly) |
+
+## KinematicState
+Producer: `plant_6dof` (`kin_state` port). Consumer: `plant_environment`.
+
+| Field | Type | Unit | Frame | Notes |
+|-------|------|------|-------|-------|
+| `pos_n` | double[3] | m | N | Relative to home |
+| `vel_n` | double[3] | m/s | N | |
+| `q_nb` | double[4] | | N<-B | Unit quaternion, scalar first |
+| `omega_b` | double[3] | rad/s | B | Body rates |
+
+Every field comes straight from `plant_6dof`'s integrators through a Bus Creator, with no algebra in between, so the port has no direct feedthrough from `wrench` or `env`. That is why it exists: `PlantTruth` does feed through from `env` (`specific_force_b` uses `g_n`, and drag uses `wind_n`), so a `plant_environment` that read `PlantTruth` would close an algebraic loop through `env`. With `KinematicState` the plant → environment → plant loop is broken by the integrators themselves, with no added delay.
+
+Wiring rule: put the plant models into a looped harness as subsystems holding a copy of each model's contents (`Simulink.BlockDiagram.copyContentsToSubsystem`), not as Model blocks. Simulink treats a Model block as feeding every input through to every output as soon as any input feeds through to any output, and `plant_6dof` (`wrench`/`env` → `plant_truth`) and `plant_environment` (`kin_state` → `env`) both do. As Model blocks the loop is reported even through `kin_state`, and "Minimize artificial algebraic loop occurrences" does not help because it needs a model with no feedthrough at all. Inside one flattened diagram, feedthrough is checked block by block and the loop disappears. The test harness sets the algebraic-loop diagnostic to error to prove it.
 
 ## MotorState
 Producer: `plant_propulsion`. Consumer: test harnesses, logger; later the `ActuatorFeedback` (ICD-004) RPM model and battery sag.
@@ -58,4 +74,4 @@ Truth signals the sensor models need that are not in `VehicleState` (ICD-002). `
 
 ## Open items
 - [x] Add `MotorState` from `plant_propulsion` (done: ω, thrust, `batt_v`). Per-motor current is deferred to battery sag; `ActuatorFeedback` (ICD-004) RPM is derived from `omega` when a model needs it.
-- [ ] Decide whether `EnvState` carries LLA home or the GPS model takes it as a parameter.
+- [x] Home LLA is a `plant_environment` parameter (`envp.home`), not an `EnvState` field. The GPS model reads the same parameter set.

@@ -209,6 +209,20 @@ classdef test_plant_6dof < matlab.unittest.TestCase
             tc.verifyLessThan(d6Final, 1e-4);
             tc.verifyLessThan(abs(m6c.max_rebound_m - m6f.max_rebound_m), 1e-3);
         end
+
+        function t9_kin_state_matches_truth(tc)
+            % kin_state is the integrator outputs, so it must equal the truth
+            % copies exactly while the vehicle moves on every axis.
+            veh = plant_params();
+            veh.pos0_n = [0; 0; -100];
+            veh.omega0_b = [0.3; -0.2; 0.5];
+            out = tc.simulate(veh, 2, [1; -0.5; -2], [1e-3; -2e-3; 5e-4]);
+            pairs = {'pos_n', 'pos_n'; 'vel_n', 'vel_n'; 'q_nb', 'q_nb'; 'omega_b', 'rate_b'};
+            for k = 1:size(pairs, 1)
+                tc.verifyEqual(out.kin.(pairs{k, 1}).Data, out.truth.(pairs{k, 2}).Data, ...
+                    sprintf('kin_state.%s', pairs{k, 1}));
+            end
+        end
     end
 
     methods
@@ -245,6 +259,7 @@ classdef test_plant_6dof < matlab.unittest.TestCase
 
             out.vstate = so.yout.get('vehicle_state').Values;
             out.truth = so.yout.get('plant_truth').Values;
+            out.kin = so.yout.get('kin_state').Values;
             % euler_deg is a 3x1 signal, logged as 3x1xN; reshape to Nx3 like
             % the bus fields.
             e = so.yout.get('euler_deg').Values;

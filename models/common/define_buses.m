@@ -1,7 +1,7 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the plant and harness models.example.
-%   Assigns ActuatorCommand, BodyWrench, EnvState, MotorState, PlantTruth and
-%   VehicleState in the base workspace (where Simulink resolves bus types) and
+%   Assigns ActuatorCommand, BodyWrench, EnvState, KinematicState, MotorState,
+%   PlantTruth and VehicleState in the base workspace (where Simulink resolves bus types) and
 %   also returns them in a struct. Field names, units and frames follow
 %   ICD-000, ICD-002, ICD-004 and ICD-006. Plant buses are double (plant
 %   precision) except time stamps and flags; ActuatorCommand keeps the
@@ -27,6 +27,16 @@ buses.EnvState = makeBus('Environment seen by the vehicle (ICD-006)', {
     el('pressure_pa', 1, 'Pa')
     el('temp_k',      1, 'K')
     el('mag_n',       3, 'G')
+    });
+
+% Integrator outputs of plant_6dof only, so this port has no direct
+% feedthrough from the plant's inputs. plant_environment reads it, which lets
+% the plant and the environment be wired in a loop without an algebraic loop.
+buses.KinematicState = makeBus('Rigid-body states straight from plant_6dof''s integrators (ICD-006)', {
+    el('pos_n',   3, 'm')
+    el('vel_n',   3, 'm/s')
+    el('q_nb',    4, '')
+    el('omega_b', 3, 'rad/s')
     });
 
 buses.MotorState = makeBus('Per-motor truth from plant_propulsion (ICD-006)', {
