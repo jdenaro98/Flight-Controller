@@ -223,24 +223,46 @@ classdef test_plant_6dof < matlab.unittest.TestCase
                     sprintf('kin_state.%s', pairs{k, 1}));
             end
         end
+
+        function t10_drag_scales_with_density(tc)
+            % Same push as t7 in ISA air at 1000 m: drag scales by rho/rho_ref,
+            % so terminal speed rises by sqrt(rho_ref/rho).
+            veh = plant_params();
+            veh.pos0_n = [0; 0; -100];
+            F = 1;
+            rho = 1.111642500306;     % ISA 1000 m
+            out = tc.simulate(veh, 20, [F; 0; -veh.mass*tc.G0], zeros(3, 1), [], [], rho);
+            v = out.truth.vel_n.Data(end, :).';
+            vTerm = sqrt(F/(veh.drag_coeff(1)*rho/veh.rho_ref));
+            tc.record('t10_drag_rho', struct('rho', rho, 'final_vel_n', v, ...
+                'expected_terminal', vTerm, 'sea_level_terminal', sqrt(F/veh.drag_coeff(1)), ...
+                'rel_error', abs(v(1) - vTerm)/vTerm));
+
+            tc.verifyEqual(v(1), vTerm, 'RelTol', 1e-3);
+            tc.verifyEqual(v(2:3), [0; 0], 'AbsTol', 1e-9);
+        end
     end
 
     methods
-        function out = simulate(tc, veh, tStop, force_b, moment_b, g_n, stepSize)
+        function out = simulate(tc, veh, tStop, force_b, moment_b, g_n, stepSize, rho)
             %SIMULATE Run the model with constant inputs; return the outputs as
             %   timeseries: out.vstate.<field>, out.truth.<field>, out.euler_deg.
+            %   rho defaults to veh.rho_ref, where drag_coeff applies as is.
             if nargin < 6 || isempty(g_n)
                 g_n = [0; 0; tc.G0];
             end
-            if nargin < 7
+            if nargin < 7 || isempty(stepSize)
                 stepSize = 0.25e-3;
+            end
+            if nargin < 8
+                rho = veh.rho_ref;
             end
             tt = [0; tStop];
             wrench.force_b = constTs(tt, force_b);
             wrench.moment_b = constTs(tt, moment_b);
             env.g_n = constTs(tt, g_n);
             env.wind_n = constTs(tt, zeros(3, 1));
-            env.rho = constTs(tt, 1.225);
+            env.rho = constTs(tt, rho);
             env.pressure_pa = constTs(tt, 101325);
             env.temp_k = constTs(tt, 288.15);
             env.mag_n = constTs(tt, [0.2; 0; 0.4]);

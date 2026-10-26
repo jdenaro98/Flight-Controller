@@ -7,8 +7,11 @@ function veh = plant_params()
 veh.mass = 0.65;                          % kg
 veh.inertia = diag([3e-3 3e-3 5e-3]);     % kg*m^2, body FRD, about the CG
 
-% Quadratic drag per body axis: F_drag_b = -drag_coeff .* v_rel_b .* |v_rel_b|
-veh.drag_coeff = [0.1; 0.1; 0.2];         % N/(m/s)^2
+% Quadratic drag per body axis, scaled by air density:
+%   F_drag_b = -(rho/rho_ref) * drag_coeff .* v_rel_b .* |v_rel_b|
+% drag_coeff is the sea-level value (at rho_ref).
+veh.drag_coeff = [0.1; 0.1; 0.2];         % N/(m/s)^2 at rho_ref
+veh.rho_ref = 1.225;                      % kg/m^3, ISA sea level
 
 % Ground plane z_n = 0 as a spring-damper: 30 Hz, critically damped for the
 % vehicle mass. Horizontal and angular damping only act while in contact so

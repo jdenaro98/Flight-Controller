@@ -22,6 +22,10 @@ envp.isa.T0 = 288.15;                     % K at sea level
 envp.isa.P0 = 101325;                     % Pa at sea level
 envp.isa.lapse = 0.0065;                  % K/m
 envp.isa.R = 287.05287;                   % J/(kg*K), dry air
+% Temperature offset from ISA (hot/cold day). ISA+dT: pressure keeps the
+% standard profile, temperature shifts by this much, density follows from
+% the gas law. +20 K is a hot summer day, -20 K a cold winter one.
+envp.delta_isa_k = 0;                     % K
 
 % Earth magnetic field at home, NED, gauss. WMM2025 at home, epoch
 % 2026.8137 (2026-10-25), computed once with

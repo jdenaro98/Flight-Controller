@@ -57,7 +57,10 @@ pp.batt.cells = 4;
 pp.batt.v_cell_nominal = 4.0;             % V/cell
 
 % Sim-only options and initial conditions
-pp.sim.rho_scaling = false;               % scale thrust and torque by rho/rho_ref
-pp.sim.rho_ref = 1.225;                   % kg/m^3
+% Thrust and torque scale with air density: T = (rho/rho_ref)*kt*omega^2.
+% kt and kq are the sea-level values (at rho_ref). Turn off only to isolate
+% propulsion from the environment in a test.
+pp.sim.rho_scaling = true;
+pp.sim.rho_ref = 1.225;                   % kg/m^3, ISA sea level
 pp.sim.omega0 = zeros(8, 1);              % rad/s, initial motor speeds
 end

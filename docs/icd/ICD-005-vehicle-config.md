@@ -11,7 +11,8 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 |-------|------|------|---------|-------|
 | `board.rot_b_brd` | enum or [f32;4] | | `ROT_NONE` | Board-to-body rotation (common 90° steps as enum, quaternion for custom) |
 | `board.imu_rot` | enum | | | Sensor-to-board rotation per IMU instance, from the board definition |
-| `board.mag_rot` | enum | | | Per mag instance (external mags often rotated) |
+| `board.mag_rot` | enum | | | Per mag instance (external mags often rotated). For a mag on the GPS mast this is relative to the body, not the board |
+| `board.imu_pos_b` | [f32;3] | m | [0,0,0] | IMU position relative to the CG, body frame (lever arm) |
 | `board.imu_bus` | struct | | SPI1, CS=PA4, INT=PC4 | Board definition data, not tuned by the user |
 
 ## FRAME (geometry and mass)
@@ -23,7 +24,7 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | `frame.motor_pos_b` | [[f32;3];8] | m | ±0.08, ±0.08, 0 | Motor positions relative to CG in body frame. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
 | `frame.motor_dir` | [i8;8] | | [+1,+1,-1,-1] | ICD-000 spin convention. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
 | `frame.motor_axis_b` | [[f32;3];8] | | [0,0,-1] | Thrust direction (supports tilted motors) |
-| `frame.drag_coeff` | [f32;3] | N/(m/s)² | | Plant and optionally estimator |
+| `frame.drag_coeff` | [f32;3] | N/(m/s)² | | Plant and optionally estimator. Sea-level value (ρ = 1.225); the plant scales it by ρ/1.225 |
 | `frame.preset` | enum | | QUAD_X | Convenience: fills positions/dirs for standard layouts |
 
 ### Motor index order
@@ -39,8 +40,8 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 ## PROPULSION (motor + prop + battery)
 | Param | Type | Unit | Example | Notes |
 |-------|------|------|---------|-------|
-| `prop.kt` | f32 | N/(rad/s)² | | Thrust coefficient |
-| `prop.kq` | f32 | N·m/(rad/s)² | | Torque coefficient |
+| `prop.kt` | f32 | N/(rad/s)² | | Thrust coefficient at sea-level density (ρ = 1.225); the plant scales thrust by ρ/1.225 |
+| `prop.kq` | f32 | N·m/(rad/s)² | | Torque coefficient at sea-level density; scaled the same way |
 | `prop.omega_max` | f32 | rad/s | | At full command and nominal voltage |
 | `prop.tau_motor` | f32 | s | 0.02-0.04 | First-order motor time constant; autotune identifies it |
 | `prop.thrust_expo` | f32 | | 0.0-1.0 | Thrust curve linearization (PX4-style) |

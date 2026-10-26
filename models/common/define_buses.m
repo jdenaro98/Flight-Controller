@@ -1,11 +1,53 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the plant and harness models.example.
-%   Assigns ActuatorCommand, BodyWrench, EnvState, KinematicState, MotorState,
-%   PlantTruth and VehicleState in the base workspace (where Simulink resolves bus types) and
-%   also returns them in a struct. Field names, units and frames follow
-%   ICD-000, ICD-002, ICD-004 and ICD-006. Plant buses are double (plant
+%   Assigns ActuatorCommand, BaroSample, BodyWrench, EnvState, GpsFix,
+%   ImuSample, KinematicState, MagSample, MotorState, PlantTruth and
+%   VehicleState in the base workspace (where Simulink resolves bus types)
+%   and also returns them in a struct. Field names, units and frames follow
+%   ICD-000, ICD-001, ICD-002, ICD-004 and ICD-006. Plant buses are double (plant
 %   precision) except time stamps and flags; ActuatorCommand keeps the
 %   flight core's single and the plant casts it at its input.
+
+% ICD-001 sensor messages, exactly as the flight core receives them (single,
+% except lat/lon double and integer time stamps and counters).
+buses.ImuSample = makeBus('IMU sample in body frame (ICD-001)', {
+    el('t_us',       1, 'us',    'uint64')
+    el('gyro_b',     3, 'rad/s', 'single')
+    el('accel_b',    3, 'm/s^2', 'single')
+    el('gyro_raw_b', 3, 'rad/s', 'single')
+    el('temp_c',     1, 'degC',  'single')
+    el('clip_count', 1, '',      'uint16')
+    el('valid',      1, '',      'boolean')
+    el('instance',   1, '',      'uint8')
+    });
+
+buses.MagSample = makeBus('Magnetometer sample in body frame (ICD-001)', {
+    el('t_us',     1, 'us', 'uint64')
+    el('field_b',  3, 'G',  'single')
+    el('valid',    1, '',   'boolean')
+    el('instance', 1, '',   'uint8')
+    });
+
+buses.BaroSample = makeBus('Barometer sample (ICD-001)', {
+    el('t_us',        1, 'us',   'uint64')
+    el('pressure_pa', 1, 'Pa',   'single')
+    el('temp_c',      1, 'degC', 'single')
+    el('valid',       1, '',     'boolean')
+    });
+
+buses.GpsFix = makeBus('GNSS fix (ICD-001)', {
+    el('t_us',      1, 'us',  'uint64')
+    el('lat_rad',   1, 'rad', 'double')
+    el('lon_rad',   1, 'rad', 'double')
+    el('alt_m',     1, 'm',   'single')
+    el('vel_n',     3, 'm/s', 'single')
+    el('h_acc_m',   1, 'm',   'single')
+    el('v_acc_m',   1, 'm',   'single')
+    el('s_acc_mps', 1, 'm/s', 'single')
+    el('num_sats',  1, '',    'uint8')
+    el('fix_type',  1, '',    'uint8')
+    el('valid',     1, '',    'boolean')
+    });
 
 % ICD-004 ActuatorCommand, as the flight core produces it (motor is f32).
 buses.ActuatorCommand = makeBus('Normalized motor commands from allocation (ICD-004)', {

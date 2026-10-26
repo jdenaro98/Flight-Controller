@@ -67,10 +67,11 @@ add_block('simulink/Sources/Clock', [mdl '/clock'], ...
 %% Algebra: forces and moments
 addFcn(mdl, 'aero_drag', [260 30 420 110], {
     'function F_drag_b = aero_drag(q_nb, vel_n, env, veh)'
-    '% Quadratic drag on the air-relative velocity, per body axis.'
+    '% Quadratic drag on the air-relative velocity, per body axis, scaled by'
+    '% air density (drag_coeff is the sea-level value at veh.rho_ref).'
     'R_NB = quat_to_dcm(q_nb);'
     'v_rel_b = R_NB.'' * (vel_n - env.wind_n);'
-    'F_drag_b = -veh.drag_coeff .* v_rel_b .* abs(v_rel_b);'
+    'F_drag_b = -(env.rho/veh.rho_ref) * veh.drag_coeff .* v_rel_b .* abs(v_rel_b);'
     }, struct('env', 'Bus: EnvState'));
 
 addFcn(mdl, 'ground_contact', [260 170 420 290], {

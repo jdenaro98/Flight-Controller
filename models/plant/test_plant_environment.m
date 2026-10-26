@@ -136,7 +136,9 @@ classdef test_plant_environment < matlab.unittest.TestCase
             v = out.truth.vel_n.Data;
             t = out.truth.vel_n.Time;
             veh = plant_params();
-            c = veh.drag_coeff(1);
+            % Drag scales with the density at the hover altitude.
+            rho = isa_troposphere(envp.home.alt_msl_m + 10, envp.isa, 0, envp.g);
+            c = veh.drag_coeff(1)*rho/veh.rho_ref;
             vExpected = W - W./(1 + c*W*t/veh.mass);
             tc.record('t5_wind_drift', struct('vel_n_end', v(end, :), ...
                 'expected_vn_end', vExpected(end), ...
@@ -149,6 +151,54 @@ classdef test_plant_environment < matlab.unittest.TestCase
             tc.verifyEqual(v(:, 1), vExpected, 'AbsTol', 1e-3);
             tc.verifyLessThan(max(abs(v(:, 2))), 1e-9);
             tc.verifyLessThan(max(abs(v(:, 3))), 1e-3);
+        end
+
+        function t8_isa_temperature_offset(tc)
+            % ISA+dT at sea level: pressure stays standard, temperature
+            % shifts, density follows the gas law.
+            envp = environment_params();
+            envp.home.alt_msl_m = 0;
+            m = struct();
+            for dT = [20 -20]
+                envp.delta_isa_k = dT;
+                e = tc.final(tc.simulate(envp, 0.01, tc.kin([0; 0; 0])).env);
+                rhoExpected = 1.225*288.15/(288.15 + dT);
+                m.(sprintf('dT_%s', strrep(num2str(dT), '-', 'minus'))) = ...
+                    [e.pressure_pa e.temp_k e.rho rhoExpected];
+                tc.verifyEqual(e.pressure_pa, 101325, 'AbsTol', 1e-6);
+                tc.verifyEqual(e.temp_k, 288.15 + dT, 'AbsTol', 1e-9);
+                tc.verifyEqual(e.rho, rhoExpected, 'RelTol', 1e-4);
+            end
+            tc.record('t8_isa_dT', m);
+        end
+
+        function t9_hot_day_hover_sinks(tc)
+            % Hover command computed for sea-level density (1.225), flown at
+            % home on a +20 K day: the thinner air gives less thrust and the
+            % vehicle sinks at a = g (1 - rho/rho_ref) to start with.
+            veh = plant_params();
+            m = struct();
+            for dT = [0 20]
+                envp = environment_params();
+                envp.delta_isa_k = dT;
+                out = tc.simulateHarness(envp, 3, veh.rho_ref);
+                t = out.truth.vel_n.Time;
+                vd = out.truth.vel_n.Data(:, 3);
+                z = out.truth.pos_n.Data(:, 3);
+                rho = isa_troposphere(envp.home.alt_msl_m + 10, envp.isa, dT, envp.g);
+                aExpected = envp.g*(1 - rho/veh.rho_ref);
+                i = find(t >= 0.2, 1);
+                aStart = vd(i)/t(i);
+                key = sprintf('dT_%d', dT);
+                m.(key) = struct('rho', rho, 'accel_down_expected', aExpected, ...
+                    'accel_down_first_0p2s', aStart, 'sink_m_3s', z(end) - z(1), ...
+                    'vel_down_3s', vd(end));
+                tc.verifyEqual(aStart, aExpected, 'RelTol', 0.02);
+                tc.verifyGreaterThan(z(end) - z(1), 0);
+            end
+            tc.record('t9_hot_day', m);
+            % The hot day sinks much more than the standard day.
+            tc.verifyGreaterThan(m.dT_20.sink_m_3s, 5*m.dT_0.sink_m_3s);
         end
 
         function t6_dryden_statistics(tc)
@@ -224,11 +274,17 @@ classdef test_plant_environment < matlab.unittest.TestCase
             out.envp = envp;
         end
 
-        function out = simulateHarness(tc, envp, tStop)
-            %SIMULATEHARNESS Hover plant_propulsion + plant_6dof at 10 m with
-            %   plant_environment closing the loop. Returns out.truth, out.env.
+        function out = simulateHarness(tc, envp, tStop, rhoCmd)
+            %SIMULATEHARNESS Fly plant_propulsion + plant_6dof at 10 m with
+            %   plant_environment closing the loop, on the hover command for
+            %   air density rhoCmd (default: the actual ISA density there, so
+            %   it holds altitude). Returns out.truth, out.env.
+            if nargin < 4
+                rhoCmd = isa_troposphere(envp.home.alt_msl_m + 10, envp.isa, ...
+                    envp.delta_isa_k, envp.g);
+            end
             tc.buildHarness();
-            [pp, veh, uHover] = tc.hoverSetup();
+            [pp, veh, uHover] = tc.hoverSetup(rhoCmd);
 
             tt = [0; tStop];
             cmd.t_us = timeseries(uint64(tt*1e6), tt);
@@ -310,15 +366,16 @@ classdef test_plant_environment < matlab.unittest.TestCase
             save_system(h, fullfile(tc.HarnessDir, [h '.slx']));
         end
 
-        function [pp, veh, uHover] = hoverSetup(~)
-            % Quad at z = -10 m, motors at the speed the hover command holds
-            % (same setup as test_plant_propulsion t7).
+        function [pp, veh, uHover] = hoverSetup(~, rho)
+            % Quad at z = -10 m, motors at the speed the hover command holds,
+            % with the command computed for air density rho (same setup as
+            % test_plant_propulsion t7).
             pp = propulsion_params();
             veh = plant_params();
             veh.pos0_n = [0; 0; -10];
             n = pp.frame.num_motors;
             g = environment_params().g;
-            omegaHover = sqrt(veh.mass*g/(n*pp.prop.kt));
+            omegaHover = sqrt(veh.mass*g/(n*pp.prop.kt*rho/pp.sim.rho_ref));
             uHover = (omegaHover/pp.prop.omega_max - pp.prop.idle)/(1 - pp.prop.idle);
             uHover = double(single(uHover));
             uEsc = pp.prop.idle + (1 - pp.prop.idle)*uHover;

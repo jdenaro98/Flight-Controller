@@ -170,25 +170,31 @@ classdef test_plant_propulsion < matlab.unittest.TestCase
         end
 
         function t7_open_loop_hover(tc)
-            [pp, veh, uHover, omegaHover] = tc.hoverSetup();
-            out = tc.simulateHarness(pp, veh, 5, tc.cmd([uHover*ones(4, 1); zeros(4, 1)], 4, true));
+            % Hover command from the actual density 10 m above home (ISA).
+            rho = tc.rhoAtTestAltitude();
+            [pp, veh, uHover, omegaHover] = tc.hoverSetup(rho);
+            out = tc.simulateHarness(pp, veh, 5, ...
+                tc.cmd([uHover*ones(4, 1); zeros(4, 1)], 4, true), rho);
 
             z = out.truth.pos_n.Data(:, 3);
             drift = max(abs(z - z(1)));
             rates = max(abs(out.truth.rate_b.Data), [], 'all');
-            tc.record('t7_hover', struct('u_hover', uHover, 'omega_hover', omegaHover, ...
-                'max_alt_drift_m', drift, 'max_rate', rates));
+            tc.record('t7_hover', struct('rho', rho, 'u_hover', uHover, ...
+                'omega_hover', omegaHover, 'max_alt_drift_m', drift, 'max_rate', rates));
 
-            tc.verifyEqual(uHover, 0.339, 'AbsTol', 1e-3);
+            % About 0.339 at sea-level density; a little higher in thinner air.
+            tc.verifyGreaterThan(uHover, 0.3387);
+            tc.verifyLessThan(uHover, 0.341);
             tc.verifyLessThan(drift, 0.01);
             tc.verifyFalse(any(out.truth.on_ground.Data));
         end
 
         function t8_open_loop_yaw(tc)
-            [pp, veh, uHover] = tc.hoverSetup();
+            rho = tc.rhoAtTestAltitude();
+            [pp, veh, uHover] = tc.hoverSetup(rho);
             d = 0.05;
             u = [uHover + d; uHover + d; uHover - d; uHover - d; zeros(4, 1)];
-            out = tc.simulateHarness(pp, veh, 1, tc.cmd(u, 4, true));
+            out = tc.simulateHarness(pp, veh, 1, tc.cmd(u, 4, true), rho);
 
             r = out.truth.rate_b.Data;
             tc.record('t8_yaw', struct('delta', d, 'yaw_rate_end', r(end, 3), ...
@@ -196,6 +202,34 @@ classdef test_plant_propulsion < matlab.unittest.TestCase
 
             tc.verifyGreaterThan(r(end, 3), 0.1);
             tc.verifyLessThan(max(abs(r(:, 1:2)), [], 'all'), 1e-9);
+        end
+
+        function t9_thrust_scales_with_density(tc)
+            % Same command and speeds at sea level and at ISA 1000 m: thrust
+            % and every wrench component scale by exactly rho/rho_ref, and the
+            % motor speeds do not change.
+            pp = propulsion_params();
+            u = [0.6; 0.5; 0.4; 0.3; zeros(4, 1)];
+            pp.sim.omega0 = tc.omegaSteady(pp, u, 4);
+            rhoHigh = 1.111642500306;     % ISA 1000 m
+            sea = tc.simulate(pp, 0.2, tc.cmd(u, 4, true), pp.sim.rho_ref);
+            high = tc.simulate(pp, 0.2, tc.cmd(u, 4, true), rhoHigh);
+            ratio = rhoHigh/pp.sim.rho_ref;
+            Ts = sea.motor.thrust.Data(end, :);
+            Th = high.motor.thrust.Data(end, :);
+            Ws = [sea.wrench.force_b.Data(end, :) sea.wrench.moment_b.Data(end, :)];
+            Wh = [high.wrench.force_b.Data(end, :) high.wrench.moment_b.Data(end, :)];
+            tc.record('t9_rho_scaling', struct('ratio', ratio, ...
+                'thrust_sea', Ts(1:4), 'thrust_1000m', Th(1:4), 'wrench_sea', Ws, 'wrench_1000m', Wh));
+
+            tc.verifyEqual(Th, ratio*Ts, 'RelTol', 1e-14);
+            tc.verifyEqual(Wh, ratio*Ws, 'AbsTol', 1e-14);
+            tc.verifyEqual(high.motor.omega.Data, sea.motor.omega.Data);
+
+            % Scaling off: density has no effect.
+            pp.sim.rho_scaling = false;
+            off = tc.simulate(pp, 0.2, tc.cmd(u, 4, true), rhoHigh);
+            tc.verifyEqual(off.motor.thrust.Data(end, :), Ts);
         end
     end
 
@@ -222,13 +256,14 @@ classdef test_plant_propulsion < matlab.unittest.TestCase
             out.pp = pp;
         end
 
-        function out = simulateHarness(tc, pp, veh, tStop, cmd)
-            %SIMULATEHARNESS Run plant_propulsion -> plant_6dof; return
-            %   out.truth.<field> (PlantTruth) and out.motor.<field>.
+        function out = simulateHarness(tc, pp, veh, tStop, cmd, rho)
+            %SIMULATEHARNESS Run plant_propulsion -> plant_6dof with constant
+            %   air density rho; return out.truth.<field> (PlantTruth) and
+            %   out.motor.<field>.
             tc.buildHarness();
             ds = Simulink.SimulationData.Dataset;
             ds = ds.addElement(tc.cmdInput(cmd, tStop), 'actuator_cmd');
-            ds = ds.addElement(tc.envInput(tStop, 1.225), 'env');
+            ds = ds.addElement(tc.envInput(tStop, rho), 'env');
 
             in = Simulink.SimulationInput(tc.Harness);
             in = in.setVariable('pp', pp);
@@ -286,14 +321,16 @@ classdef test_plant_propulsion < matlab.unittest.TestCase
             save_system(h, fullfile(tc.HarnessDir, [h '.slx']));
         end
 
-        function [pp, veh, uHover, omegaHover] = hoverSetup(tc)
-            % Quad at z = -10 m, motors already at hover speed, and the command
-            % that holds that speed (inverse of the ESC idle map, curve e = 1).
+        function [pp, veh, uHover, omegaHover] = hoverSetup(tc, rho)
+            % Quad at z = -10 m in air of density rho, motors already at hover
+            % speed, and the command that holds that speed (inverse of the ESC
+            % idle map, curve e = 1). Thrust is (rho/rho_ref)*kt*omega^2.
             pp = propulsion_params();
             veh = plant_params();
             veh.pos0_n = [0; 0; -10];
             n = pp.frame.num_motors;
-            omegaHover = sqrt(veh.mass*tc.G0/(n*pp.prop.kt));
+            kt = pp.prop.kt*rho/pp.sim.rho_ref;
+            omegaHover = sqrt(veh.mass*tc.G0/(n*kt));
             uEsc = omegaHover/pp.prop.omega_max;
             uHover = (uEsc - pp.prop.idle)/(1 - pp.prop.idle);
             % The bus carries single: start the motors at the speed the plant
@@ -301,6 +338,13 @@ classdef test_plant_propulsion < matlab.unittest.TestCase
             u = [uHover*ones(n, 1); zeros(8 - n, 1)];
             pp.sim.omega0 = tc.omegaSteady(pp, u, n);
             uHover = double(single(uHover));
+        end
+
+        function rho = rhoAtTestAltitude(~)
+            % ISA density 10 m above the default home (the hover tests' altitude).
+            envp = environment_params();
+            rho = isa_troposphere(envp.home.alt_msl_m + 10, envp.isa, ...
+                envp.delta_isa_k, envp.g);
         end
 
         function w = omegaSteady(~, pp, u, numMotors)

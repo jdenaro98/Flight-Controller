@@ -4,6 +4,8 @@ Status: draft v0.1
 Producer: `sensor_models` (sim) / drivers (target) / HIL link (PC -> board)
 Consumer: `fsw_estimator`, `fsw_mode_logic` (health only), logger
 
+Simulink buses: `ImuSample`, `MagSample`, `BaroSample`, `GpsFix` in `models/common/define_buses.m`, produced in sim by `models/sensors/sensor_models.slx` (`sensor_params.m` holds the part numbers and error models).
+
 This is the hardware-abstraction boundary. Every IMU, mag, GPS or baro driver must output exactly these messages, already rotated into body frame `B`, calibrated, and in SI units. The estimator never knows which part number produced them.
 
 ## ImuSample (1 kHz)
@@ -12,7 +14,7 @@ This is the hardware-abstraction boundary. Every IMU, mag, GPS or baro driver mu
 | `t_us` | u64 | µs | | Sample time (mid-point of decimation window) |
 | `gyro_b` | [f32;3] | rad/s | B | Filtered/decimated, bias-calibrated (static bias only; estimator owns dynamic bias) |
 | `accel_b` | [f32;3] | m/s² | B | Specific force (reads −g on z at rest level: `[0,0,-9.81]`) |
-| `gyro_raw_b` | [f32;3] | rad/s | B | Highest-rate unfiltered sample, for notch/FFT and autotune logging |
+| `gyro_raw_b` | [f32;3] | rad/s | B | Highest-rate sample before the driver's decimation (after the chip's AAF), for notch/FFT and autotune logging. Equals `gyro_b` when the IMU runs at 1 kHz with no decimation |
 | `temp_c` | f32 | °C | | Diagnostics, temperature compensation later |
 | `clip_count` | u16 | count | | Samples saturated since last message |
 | `valid` | bool | | | False if driver detected a fault this period |
@@ -22,7 +24,7 @@ This is the hardware-abstraction boundary. Every IMU, mag, GPS or baro driver mu
 | Field | Type | Unit | Frame | Notes |
 |-------|------|------|-------|-------|
 | `t_us` | u64 | µs | | |
-| `field_b` | [f32;3] | G | B | Hard- and soft-iron calibrated |
+| `field_b` | [f32;3] | G | B | Hard- and soft-iron calibrated. Until mag calibration exists (M7) the sim adds small residual hard/soft iron |
 | `valid` | bool | | | |
 | `instance` | u8 | | | External GPS-mast compass is typically instance 0 |
 
@@ -67,7 +69,28 @@ Kept here because it's a hardware input with the same abstraction rule (protocol
 | BaroSample | 10 ms | |
 | GpsFix | 200 ms (receiver dependent, estimator must compensate) | |
 
+## Hardware (2026-10)
+| Sensor | Part | Notes |
+|--------|------|-------|
+| IMU | TDK ICM-42688-P (Teyleten breakout) | FW-1 Stage A: 1 kHz ODR, data-ready reads, no decimation. Stage B: 8 kHz FIFO, 8:1 averaging in the driver |
+| Mag | QMC5883 on the GPS module | L or P variant not known yet; modeled as QMC5883L (±8 G, 3000 LSB/G), 100 Hz. Mounted on the GPS mast, so its rotation is relative to the body |
+| Baro | Bosch BMP388 | Ordered. 50 Hz, pressure ×8 oversampling + IIR (drone setting). I2C or SPI per the board pin plan |
+| GPS | Walksnail WS-M181 (u-blox M10) | UBX NAV-PVT, 10 Hz (5 Hz option), ~100 ms latency |
+
+## IMU delay (sim, `sensor_models` test 6)
+With the default AAF (2nd order, 258 Hz) the IMU message lags truth by more than the 250 µs budget:
+
+| Mode | AAF group delay | Decimation (publish − `t_us`) | Total |
+|------|-----------------|-------------------------------|-------|
+| 1 kHz ODR (Stage A) | 672 µs | 0 | 672 µs |
+| 8 kHz ODR, 8:1 average (Stage B) | 869 µs | 437 µs | 1306 µs |
+
+`t_us` at the window midpoint already tells the estimator about the decimation part. The AAF part is not timestamped. Either widen the AAF, compensate it in the estimator, or restate the budget as transport delay (publish − `t_us`) only. To be decided with the AAF choice below.
+
 ## Open items
-- [ ] Confirm IMU ODR / anti-alias filter settings for ICM-42688-P (datasheet AAF + UI filter) and whether decimation happens in the IMU FIFO or in the driver.
-- [ ] Choose baro part (affects nothing here, only the driver).
-- [ ] GPS receiver model and whether it provides PPS for time alignment.
+- [ ] Confirm ICM-42688-P AAF and UI-filter settings against the datasheet (the sim assumes a 258 Hz 2nd-order AAF) and resolve the IMU delay budget above.
+- [x] Decimation: Stage A none (1 kHz ODR), Stage B in the driver (8 kHz FIFO, 8:1 average).
+- [x] Baro part: Bosch BMP388 (bus, I2C or SPI, TBD in the board pin plan).
+- [ ] QMC5883 variant (L or P): range and sensitivity differ; the sim assumes L.
+- [x] GPS receiver: Walksnail WS-M181, u-blox M10, NAV-PVT. Open: whether it exposes PPS for time alignment.
+- [ ] Motor vibration in the sim: inject vibration into the IMU from `MotorState` (per-motor ω, ICD-006) so the RPM notch and gyro filtering can be tested. Future work.

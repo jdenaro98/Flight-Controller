@@ -17,8 +17,10 @@ Producer: `plant_propulsion` (later summed with any other body-fixed force sourc
 
 Aero drag and ground contact are **not** in this bus; `plant_6dof` computes those itself because they depend on its own states.
 
+Both propulsion and drag scale with air density from `EnvState.rho`: thrust and prop torque are `(rho/1.225)·kt·ω²` and `(rho/1.225)·kq·ω²` (`pp.sim.rho_scaling`, on by default), and drag is `(rho/1.225)·drag_coeff·v|v|`. `kt`, `kq` and `drag_coeff` are sea-level values (ICD-005).
+
 ## EnvState
-Producer: `plant_environment` (input: `KinematicState` from `plant_6dof`). Consumer: `plant_6dof`, `plant_propulsion` (air density, when `pp.sim.rho_scaling` is on), `sensor_models`.
+Producer: `plant_environment` (input: `KinematicState` from `plant_6dof`). Consumer: `plant_6dof` (gravity, wind, air density for drag), `plant_propulsion` (air density for thrust and torque), `sensor_models`.
 
 Home is a parameter of `plant_environment` (`envp.home`, `models/plant/environment_params.m`), not a bus field: Seattle, `lat_rad`/`lon_rad` (WGS-84, rad, ICD-000) and two altitudes. `alt_m` is above the WGS-84 ellipsoid, as in ICD-000 LLA and ICD-002 `HomePosition`. `alt_msl_m` (50 m) is above mean sea level, which ISA needs. They are linked by the EGM96 geoid height at home: `alt_m = alt_msl_m + geoid_n_m`, with `geoid_n_m` = −22.41 m in Seattle. `pos_n` is relative to home and the ground plane is at home altitude, so altitude MSL is `h = envp.home.alt_msl_m − pos_n(3)`.
 
@@ -26,9 +28,11 @@ Home is a parameter of `plant_environment` (`envp.home`, `models/plant/environme
 |-------|------|------|-------|-------|
 | `g_n` | double[3] | m/s² | N | Gravity vector. Constant `[0, 0, 9.80665]` |
 | `wind_n` | double[3] | m/s | N | Constant mean wind (`envp.wind.mean_n`, zero by default) plus optional Dryden turbulence (MIL-F-8785C low-altitude, off by default). Turbulence is generated in body axes and rotated to N with `q_nb`; its filters use airspeed `max(|vel_n − mean wind|, 1 m/s)` and height above home clamped to 10–1000 ft |
-| `rho` | double | kg/m³ | | Air density, ISA troposphere at `h`: `P/(R·T)` |
-| `pressure_pa` | double | Pa | | Static pressure, ISA troposphere at `h` (for the baro model) |
-| `temp_k` | double | K | | Ambient temperature, ISA troposphere at `h` |
+| `rho` | double | kg/m³ | | Air density `P/(R·T)` with the actual temperature, so it falls with altitude and on hot days |
+| `pressure_pa` | double | Pa | | Static pressure, standard ISA troposphere profile at `h` (for the baro model). Not changed by `delta_isa_k` |
+| `temp_k` | double | K | | Ambient temperature, ISA troposphere at `h` plus `envp.delta_isa_k` |
+
+Atmosphere: ISA troposphere with a temperature offset (`envp.delta_isa_k`, K, default 0), the usual ISA+dT convention: `T_isa = 288.15 − 0.0065·h`, `P = 101325·(T_isa/288.15)^5.2559`, `T = T_isa + dT`, `rho = P/(287.05·T)`. +20 K at sea level gives `rho` = 1.1455 instead of 1.2250. The math is in `models/lib/atmosphere/isa_troposphere.m`, shared by the model and its tests.
 | `mag_n` | double[3] | G | N | Earth magnetic field at home. Constant vector from WMM2025 at the home location and date, hard-coded in `environment_params.m` (recompute when home changes, and yearly) |
 
 ## KinematicState
