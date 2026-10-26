@@ -1,9 +1,19 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the plant and harness models.example.
-%   Assigns BodyWrench, EnvState, PlantTruth and VehicleState in the base
-%   workspace (where Simulink resolves bus types) and also returns them in a
-%   struct. Field names, units and frames follow ICD-000, ICD-002 and ICD-006.
-%   Everything is double (plant precision) except time stamps and flags.
+%   Assigns ActuatorCommand, BodyWrench, EnvState, MotorState, PlantTruth and
+%   VehicleState in the base workspace (where Simulink resolves bus types) and
+%   also returns them in a struct. Field names, units and frames follow
+%   ICD-000, ICD-002, ICD-004 and ICD-006. Plant buses are double (plant
+%   precision) except time stamps and flags; ActuatorCommand keeps the
+%   flight core's single and the plant casts it at its input.
+
+% ICD-004 ActuatorCommand, as the flight core produces it (motor is f32).
+buses.ActuatorCommand = makeBus('Normalized motor commands from allocation (ICD-004)', {
+    el('t_us',       1, 'us', 'uint64')
+    el('motor',      8, '',   'single')
+    el('num_motors', 1, '',   'uint8')
+    el('armed',      1, '',   'boolean')
+    });
 
 buses.BodyWrench = makeBus('Body-frame force and moment at the CG (ICD-006)', {
     el('force_b',  3, 'N')
@@ -17,6 +27,12 @@ buses.EnvState = makeBus('Environment seen by the vehicle (ICD-006)', {
     el('pressure_pa', 1, 'Pa')
     el('temp_k',      1, 'K')
     el('mag_n',       3, 'G')
+    });
+
+buses.MotorState = makeBus('Per-motor truth from plant_propulsion (ICD-006)', {
+    el('omega',  8, 'rad/s')
+    el('thrust', 8, 'N')
+    el('batt_v', 1, 'V')
     });
 
 buses.PlantTruth = makeBus('Truth signals for sensor models and tests (ICD-006)', {

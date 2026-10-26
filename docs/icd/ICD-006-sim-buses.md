@@ -29,6 +29,17 @@ Producer: `plant_environment`. Consumer: `plant_6dof`, `plant_propulsion` (air d
 | `temp_k` | double | K | | Ambient temperature. 288.15 to start |
 | `mag_n` | double[3] | G | N | Earth magnetic field at home. Constant vector to start (fill from the WMM for your location) |
 
+## MotorState
+Producer: `plant_propulsion`. Consumer: test harnesses, logger; later the `ActuatorFeedback` (ICD-004) RPM model and battery sag.
+
+| Field | Type | Unit | Frame | Notes |
+|-------|------|------|-------|-------|
+| `omega` | double[8] | rad/s | | Motor speed per slot (ICD-005 index order), ≥ 0. Zero in slots at or past `num_motors` |
+| `thrust` | double[8] | N | | Thrust per slot, along `frame.motor_axis_b` |
+| `batt_v` | double | V | | Pack voltage. Constant `batt.cells · 4.0 V` until battery sag is modeled |
+
+Motor current is not modeled yet; it comes with battery sag.
+
 ## PlantTruth
 Producer: `plant_6dof`. Consumer: `sensor_models`, test harnesses, logger.
 
@@ -46,5 +57,5 @@ Truth signals the sensor models need that are not in `VehicleState` (ICD-002). `
 | `on_ground` | bool | | | Ground contact active |
 
 ## Open items
-- [ ] Add `MotorState` (per-motor ω, current) from `plant_propulsion` when model 2 is built; it feeds `ActuatorFeedback` (ICD-004) and battery sag.
+- [x] Add `MotorState` from `plant_propulsion` (done: ω, thrust, `batt_v`). Per-motor current is deferred to battery sag; `ActuatorFeedback` (ICD-004) RPM is derived from `omega` when a model needs it.
 - [ ] Decide whether `EnvState` carries LLA home or the GPS model takes it as a parameter.

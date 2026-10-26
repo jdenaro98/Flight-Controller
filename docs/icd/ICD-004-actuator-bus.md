@@ -12,6 +12,8 @@ Consumer: `plant_propulsion` (sim) / ESC output driver (target) / HIL link (boar
 | `num_motors` | u8 | | From vehicle config |
 | `armed` | bool | | Driver must output the protocol's disarmed value (DShot 0 / PWM min) when false, regardless of `motor` |
 
+In Simulink the bus is `ActuatorCommand` in `models/common/define_buses.m`, with `motor` as `single` exactly as the flight core produces it. `plant_propulsion` casts it to double at its input.
+
 `motor[i]` is a *thrust-linearized* command: allocation computes desired per-motor thrust, then applies the inverse thrust curve (ICD-005 `thrust_expo`) so that the ESC driver maps 0..1 linearly to its protocol range. The driver knows nothing about thrust; the flight core knows nothing about DShot.
 
 ## ActuatorFeedback (optional, 1 kHz, from bidirectional DShot / ESC telemetry)
