@@ -34,7 +34,7 @@ Rule: **everything that crosses into the flight core is already in `B` or `N`.**
 - Vectors are fixed-size arrays `[f32; 3]` ordered x, y, z.
 
 ## Timestamps and validity
-Every message carries `t_us` = the time the data was **sampled** (not the time it was published). Every sensor sub-message carries a `valid` flag; consumers must check it. Delay = publish time − `t_us`; budgets are listed per ICD.
+Every message carries `t_us` = the time the data was **sampled** (not the time it was published). Every sensor sub-message carries a `valid` flag; consumers must check it. Delay = publish time − `t_us` (transport delay); budgets are listed per ICD. Filter and decimation group delay is a separate design quantity (ICD-001 lists the IMU's).
 
 ## Rate plan (baseline, adjust after M2/M4)
 | Signal / task | Rate |

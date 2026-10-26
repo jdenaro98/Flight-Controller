@@ -61,9 +61,11 @@ Kept here because it's a hardware input with the same abstraction rule (protocol
 | `failsafe` | bool | | Receiver-reported failsafe |
 | `valid` | bool | | False on timeout |
 
-## Timing budget
-| Message | Max delay sample -> core | Max jitter |
-|---------|--------------------------|-----------|
+## Timing budget (transport delay)
+Transport delay is the time from the sample time `t_us` to the message being published into the flight core (ICD-000: delay = publish time − `t_us`). Filter and decimation group delay is not part of this budget; it is a design quantity, listed under Filter delay below. The IMU number is verified on hardware in FW-1 WP8.
+
+| Message | Max transport delay (`t_us` -> publish) | Max jitter |
+|---------|------------------------------------------|-----------|
 | ImuSample | 250 µs | 50 µs |
 | MagSample | 5 ms | |
 | BaroSample | 10 ms | |
@@ -77,18 +79,19 @@ Kept here because it's a hardware input with the same abstraction rule (protocol
 | Baro | Bosch BMP388 | Ordered. 50 Hz, pressure ×8 oversampling + IIR (drone setting). I2C or SPI per the board pin plan |
 | GPS | Walksnail WS-M181 (u-blox M10) | UBX NAV-PVT, 10 Hz (5 Hz option), ~100 ms latency |
 
-## IMU delay (sim, `sensor_models` test 6)
-With the default AAF (2nd order, 258 Hz) the IMU message lags truth by more than the 250 µs budget:
+## Filter delay (design value: include in rate-loop design and sim)
+Group delay of the IMU signal chain at low frequency, from the modeled AAF (2nd order, 258 Hz, cutoff to be verified against the ICM-42688-P datasheet) and the driver's decimation. It is not budgeted against the transport delay above. The rate loop's phase margin must account for it, and the sim reproduces it (`sensor_models` test 6 measures it against these values).
 
-| Mode | AAF group delay | Decimation (publish − `t_us`) | Total |
-|------|-----------------|-------------------------------|-------|
+| Mode | AAF group delay | Decimation window (publish − `t_us`) | Total filter delay |
+|------|-----------------|--------------------------------------|--------------------|
 | 1 kHz ODR (Stage A) | 672 µs | 0 | 672 µs |
 | 8 kHz ODR, 8:1 average (Stage B) | 869 µs | 437 µs | 1306 µs |
 
-`t_us` at the window midpoint already tells the estimator about the decimation part. The AAF part is not timestamped. Either widen the AAF, compensate it in the estimator, or restate the budget as transport delay (publish − `t_us`) only. To be decided with the AAF choice below.
+`t_us` at the window midpoint already tells the estimator about the decimation part; the AAF part is not timestamped. In the sim, transport delay is zero: messages are published at their sample instant (plus the window for Stage B).
 
 ## Open items
-- [ ] Confirm ICM-42688-P AAF and UI-filter settings against the datasheet (the sim assumes a 258 Hz 2nd-order AAF) and resolve the IMU delay budget above.
+- [ ] Confirm ICM-42688-P AAF and UI-filter settings against the datasheet (the sim assumes a 258 Hz 2nd-order AAF) and update the filter-delay table.
+- [x] IMU delay budget: the 250 µs covers transport delay only; filter delay is a design value (2026-10-25).
 - [x] Decimation: Stage A none (1 kHz ODR), Stage B in the driver (8 kHz FIFO, 8:1 average).
 - [x] Baro part: Bosch BMP388 (bus, I2C or SPI, TBD in the board pin plan).
 - [ ] QMC5883 variant (L or P): range and sensitivity differ; the sim assumes L.
