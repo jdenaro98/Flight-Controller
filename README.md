@@ -26,6 +26,9 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 
 ## Getting started
 
+Versions, licenses and the full list of tools and dependencies are in
+[`docs/toolchain.md`](docs/toolchain.md).
+
 1. Install Rust: <https://rustup.rs>. The pinned toolchain and the
    `thumbv7em-none-eabihf` target install automatically from
    `fsw/rust-toolchain.toml`.
@@ -40,7 +43,9 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
    cd fsw/boards/nucleo-h723zg
    cargo run --release
    ```
-   The three user LEDs cycle and `NUCLEO-H723ZG up` prints in the terminal.
+   The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, and
+   a 1 kHz timing check logs its worst lateness once a second. A banner also
+   goes out over the ST-LINK virtual COM port at 921600 baud.
 
 ## Using CubeMX
 

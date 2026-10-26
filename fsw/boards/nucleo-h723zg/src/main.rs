@@ -1,63 +1,110 @@
-//! NUCLEO-H723ZG firmware entry point. For now: bring up the clocks and blink
-//! the three user LEDs, logging over the ST-LINK with defmt.
+//! NUCLEO-H723ZG firmware entry point.
+//!
+//! Boot order: clocks (embassy init) → board pins and buses → D2 SRAM clocks,
+//! MPU and caches → interrupt priorities → executors.
+//!
+//! Two executors (FW-1 WP1):
+//! - the IMU executor, an `InterruptExecutor` at `prio::IMU_EXECUTOR`, for the
+//!   IMU path (the 1 kHz control loop joins it in FW-2);
+//! - the thread-mode executor from `#[embassy_executor::main]`, for GPS, mag,
+//!   baro, telemetry and housekeeping.
+//!
+//! For now the tasks are smoke tests: a 1 kHz tick on the IMU executor that
+//! logs its worst lateness, a boot banner sent by DMA from the non-cacheable
+//! region over the ST-LINK VCP, and the LED blink.
 
 #![no_std]
 #![no_main]
 
-use defmt::info;
-use embassy_executor::Spawner;
-use embassy_stm32::gpio::{Level, Output, Speed};
-use embassy_stm32::time::Hertz;
-use embassy_stm32::Config;
-use embassy_time::Timer;
+mod board;
+mod memory;
+
+use board::{Board, Leds};
+use defmt::{info, unwrap};
+use embassy_executor::{InterruptExecutor, Spawner};
+use embassy_stm32::interrupt;
+use embassy_stm32::interrupt::InterruptExt;
+use embassy_stm32::mode::Async;
+use embassy_stm32::usart::UartTx;
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use {defmt_rtt as _, panic_probe as _};
 
-/// 520 MHz from the 8 MHz clock the on-board ST-LINK feeds into HSE (bypass mode).
-fn clock_config() -> Config {
-    use embassy_stm32::rcc::*;
+static IMU_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 
-    let mut config = embassy_stm32::Config::default();
-    config.rcc.hse = Some(Hse {
-        freq: Hertz(8_000_000),
-        mode: HseMode::Bypass,
-    });
-    config.rcc.pll1 = Some(Pll {
-        source: PllSource::HSE,
-        prediv: PllPreDiv::DIV4,  // 2 MHz PLL input
-        mul: PllMul::MUL260,      // 520 MHz VCO
-        divp: Some(PllDiv::DIV1), // 520 MHz CPU
-        divq: Some(PllDiv::DIV4), // 130 MHz for SPI/UART kernel clocks
-        divr: None,
-    });
-    config.rcc.sys = Sysclk::PLL1_P;
-    config.rcc.ahb_pre = AHBPrescaler::DIV2; // 260 MHz AXI/AHB
-    config.rcc.apb1_pre = APBPrescaler::DIV2; // 130 MHz
-    config.rcc.apb2_pre = APBPrescaler::DIV2;
-    config.rcc.apb3_pre = APBPrescaler::DIV2;
-    config.rcc.apb4_pre = APBPrescaler::DIV2;
-    config.rcc.voltage_scale = VoltageScale::Scale0; // required above ~400 MHz
-    config.rcc.supply_config = SupplyConfig::LDO; // matches the Nucleo's power wiring
-    config
+// Must match board::IMU_EXECUTOR_IRQ.
+#[interrupt]
+unsafe fn CEC() {
+    unsafe { IMU_EXECUTOR.on_interrupt() }
 }
 
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
-    let p = embassy_stm32::init(clock_config());
+async fn main(spawner: Spawner) {
+    let p = embassy_stm32::init(board::config());
+    let board = Board::new(p);
 
-    // Instruction and data caches: free speed. The D-cache matters later when
-    // DMA buffers are added (they must live in non-cacheable memory).
     let mut cp = cortex_m::Peripherals::take().unwrap();
-    cp.SCB.enable_icache();
-    cp.SCB.enable_dcache(&mut cp.CPUID);
+    memory::init(&mut cp.SCB, &mut cp.CPUID, &mut cp.MPU);
+
+    board::set_irq_priorities();
 
     info!("NUCLEO-H723ZG up");
 
-    let mut green = Output::new(p.PB0, Level::Low, Speed::Low); // LD1
-    let mut yellow = Output::new(p.PE1, Level::Low, Speed::Low); // LD2
-    let mut red = Output::new(p.PB14, Level::Low, Speed::Low); // LD3
+    // Priority must be set before start(), which unmasks the vector.
+    board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
+    let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
+    imu_spawner.spawn(unwrap!(imu_tick()));
 
+    spawner.spawn(unwrap!(link_banner(board.link_tx)));
+    spawner.spawn(unwrap!(blink(board.leds)));
+
+    // Not used yet (WP4: imu, WP5/WP6: gps and i2c1). Forgotten rather than
+    // dropped so the buses stay configured instead of being shut down here.
+    core::mem::forget((board.imu, board.gps, board.i2c1, board.spare));
+}
+
+/// Placeholder for the IMU path: a 1 kHz tick that reports how late it wakes.
+/// Checks the IMU executor and the TIM12 time driver together.
+#[embassy_executor::task]
+async fn imu_tick() {
+    let period = Duration::from_hz(1000);
+    let mut ticker = Ticker::every(period);
+    let mut expected = Instant::now() + period;
+    let mut worst_us = 0u64;
+    let mut n = 0u32;
     loop {
-        for led in [&mut green, &mut yellow, &mut red] {
+        ticker.next().await;
+        let late_us = Instant::now()
+            .checked_duration_since(expected)
+            .map_or(0, |d| d.as_micros());
+        worst_us = worst_us.max(late_us);
+        expected += period;
+        n += 1;
+        if n == 1000 {
+            info!("imu_tick: 1000 ticks, worst lateness {} us", worst_us);
+            n = 0;
+            worst_us = 0;
+        }
+    }
+}
+
+/// Sends one line over the ST-LINK VCP by DMA from `.dma_buffers`, proving
+/// the DMA region, MPU and USART3 path end to end. Watch it with any serial
+/// terminal at 921600 baud.
+#[embassy_executor::task]
+async fn link_banner(mut tx: UartTx<'static, Async>) {
+    const MSG: &[u8] = b"NUCLEO-H723ZG: link up, DMA from D2 SRAM\r\n";
+    let buf = memory::dma_buffer!([u8; MSG.len()] = [0; MSG.len()]);
+    buf.copy_from_slice(MSG);
+    match tx.write(buf).await {
+        Ok(()) => info!("link banner sent"),
+        Err(e) => defmt::warn!("link banner failed: {}", e),
+    }
+}
+
+#[embassy_executor::task]
+async fn blink(mut leds: Leds) {
+    loop {
+        for led in [&mut leds.green, &mut leds.yellow, &mut leds.red] {
             led.set_high();
             Timer::after_millis(200).await;
             led.set_low();
