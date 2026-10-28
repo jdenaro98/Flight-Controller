@@ -5,7 +5,7 @@ target = "thumbv7em-none-eabihf" # Cortex-M7 with hardware floating point
 # `cargo run` flashes the board over the Nucleo's built-in ST-LINK and streams
 # defmt log output back. Needs probe-rs: https://probe.rs
 runner = "probe-rs run --chip STM32H723ZGTx"
-rustflags = ["-C", "link-arg=-Tlink.x", "-C", "link-arg=-Tdefmt.x"]
+rustflags = ["-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x", "-C", "link-arg=-Tdefmt.x"]
 
 [env]
 DEFMT_LOG = "debug"

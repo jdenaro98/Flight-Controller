@@ -7,8 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
-embassy-stm32 = { version = "0.6", features = ["stm32h723zg", "time-driver-any", "memory-x", "exti", "defmt", "unstable-pac"] }
-embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+# No `memory-x`: memory.x is ours (stack in DTCM, DMA buffers in D2 SRAM).
+# Time driver pinned to TIM12 so TIM1/TIM8 stay free for motors.
+embassy-stm32 = { version = "0.6", features = ["stm32h723zg", "time-driver-tim12", "exti", "defmt", "unstable-pac"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt"] }
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
 cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
 cortex-m-rt = "0.7"
