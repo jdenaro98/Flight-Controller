@@ -9,7 +9,7 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
     %   hover 50 m up, with truth VehicleState into the controllers (M2: the
     %   switch at the ICD-002 boundary). Test 13 flies the large step on
     %   the estimate instead and records how far it drifts from truth.
-    %   Test 12 is the code generation check. Key numbers go to
+    %   Test 12 is the code generation check, run last. Key numbers go to
     %   results/fsw_attitude_ctrl_test_metrics.mat.
     %
     %   Run: run_fsw_attitude_ctrl_tests  (also saves the results .mat)
@@ -375,40 +375,6 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.verifyLessThan(m.final_err, 0.05);
         end
 
-        function t12_codegen(tc)
-            gen = tc.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture).Folder;
-            cfg = Simulink.fileGenControl('getConfig');
-            Simulink.fileGenControl('set', 'CodeGenFolder', gen, 'CacheFolder', gen);
-            cleanup = onCleanup(@() Simulink.fileGenControl('setConfig', 'config', cfg));
-            tc.assumeTrue(logical(license('test', 'Real-Time_Workshop')), ...
-                'Simulink Coder not licensed: code generation check skipped');
-            ok = true;
-            msg = '';
-            mdl = 'fsw_attitude_ctrl';
-            genOnly = get_param(mdl, 'GenCodeOnly');
-            set_param(mdl, 'GenCodeOnly', 'on');
-            restore = onCleanup(@() set_param(mdl, 'GenCodeOnly', genOnly));
-            try
-                slbuild(mdl);
-            catch err
-                ok = false;
-                msg = err.message;
-            end
-            files = dir(fullfile(gen, '**', [mdl '.c']));
-            m.codegen_target = get_param(mdl, 'SystemTargetFile');
-            m.codegen_ok = ok && ~isempty(files);
-            m.codegen_message = msg;
-            if ~isempty(files)
-                src = fileread(fullfile(files(1).folder, files(1).name));
-                m.codegen_c_lines = numel(strfind(src, newline));
-                m.reusable_step_signature = ~isempty(regexp(src, ['void ' mdl '_step\(\s*RT_MODEL'], 'once'));
-                m.double_tokens = numel(regexp(src, '\<real_T\>|\<double\>', 'match'));
-            end
-            tc.record('t12_codegen', m);
-            tc.verifyTrue(m.codegen_ok, msg);
-            tc.verifyEqual(m.double_tokens, 0);
-        end
-
         function t13_large_step_on_estimate(tc)
             % Same step with fsw_estimator in the loop. Recorded for the
             % estimator: a multirotor's accelerometer sees thrust, not
@@ -431,6 +397,42 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.record('t13_large_step_on_estimate', m);
             % Sanity only: it stays upright and near the setpoint.
             tc.verifyLessThan(abs(m.final_true_roll_deg - 20), 10);
+        end
+
+        function t12_codegen(tc)
+            gen = tc.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture).Folder;
+            cfg = Simulink.fileGenControl('getConfig');
+            Simulink.fileGenControl('set', 'CodeGenFolder', gen, 'CacheFolder', gen);
+            cleanup = onCleanup(@() Simulink.fileGenControl('setConfig', 'config', cfg));
+            tc.assumeTrue(logical(license('test', 'Real-Time_Workshop')), ...
+                'Simulink Coder not licensed: code generation check skipped');
+            ok = true;
+            msg = '';
+            mdl = 'fsw_attitude_ctrl';
+            genOnly = get_param(mdl, 'GenCodeOnly');
+            set_param(mdl, 'GenCodeOnly', 'on');
+            % Leave the model clean: the harness can't be saved while a
+            % model it references is dirty.
+            restore = onCleanup(@() set_param(mdl, 'GenCodeOnly', genOnly, 'Dirty', 'off'));
+            try
+                slbuild(mdl);
+            catch err
+                ok = false;
+                msg = err.message;
+            end
+            files = dir(fullfile(gen, '**', [mdl '.c']));
+            m.codegen_target = get_param(mdl, 'SystemTargetFile');
+            m.codegen_ok = ok && ~isempty(files);
+            m.codegen_message = msg;
+            if ~isempty(files)
+                src = fileread(fullfile(files(1).folder, files(1).name));
+                m.codegen_c_lines = numel(strfind(src, newline));
+                m.reusable_step_signature = ~isempty(regexp(src, ['void ' mdl '_step\(\s*RT_MODEL'], 'once'));
+                m.double_tokens = numel(regexp(src, '\<real_T\>|\<double\>', 'match'));
+            end
+            tc.record('t12_codegen', m);
+            tc.verifyTrue(m.codegen_ok, msg);
+            tc.verifyEqual(m.double_tokens, 0);
         end
     end
 

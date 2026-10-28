@@ -63,7 +63,7 @@ Each suite has a runner that prints a detailed log and saves the results. Times 
 | `sensor_models` | `sensors/run_sensor_models_tests` | 10 | ~3 min |
 | `fsw_estimator` | `fsw/run_fsw_estimator_tests` | 13 | ~8 min (closed-loop runs) |
 | `fsw_rate_ctrl` | `fsw/run_fsw_rate_ctrl_tests` | 14 | ~2.5 min |
-| `fsw_attitude_ctrl` | `fsw/run_fsw_attitude_ctrl_tests` | 13 | ~5 min |
+| `fsw_attitude_ctrl` | `fsw/run_fsw_attitude_ctrl_tests` | 13 | ~4 min |
 
 `results = runtests('test_<model>')` also works for a quick run without saving.
 
