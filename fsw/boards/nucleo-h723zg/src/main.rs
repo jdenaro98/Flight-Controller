@@ -95,7 +95,12 @@ async fn link_banner(mut tx: UartTx<'static, Async>) {
     const MSG: &[u8] = b"NUCLEO-H723ZG: link up, DMA from D2 SRAM\r\n";
     let buf = memory::dma_buffer!([u8; MSG.len()] = [0; MSG.len()]);
     buf.copy_from_slice(MSG);
-    match tx.write(buf).await {
+    // write() returns when DMA has handed the last byte to the USART FIFO;
+    // flushing waits for it to leave the wire. Without it, dropping `tx` at
+    // the end of the task shuts USART3 down mid-banner. The async flush()
+    // waits on the USART interrupt, which a TX-only UartTx doesn't bind, so it
+    // never returns; the blocking one spins for at most ~200 us here.
+    match tx.write(buf).await.and_then(|()| tx.blocking_flush()) {
         Ok(()) => info!("link banner sent"),
         Err(e) => defmt::warn!("link banner failed: {}", e),
     }

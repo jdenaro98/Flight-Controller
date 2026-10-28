@@ -38,11 +38,14 @@ SECTIONS
 {
     /* NOLOAD: the reset handler doesn't touch it, because the SRAM1/2 clocks
        are only switched on in main (memory::init). Contents start undefined;
-       use the `dma_buffer!` macro, which initialises each buffer. */
+       use the `dma_buffer!` macro, which initialises each buffer.
+       Inserted after .uninit, not .bss: cortex-m-rt sets __ebss right after
+       .bss, so a section there makes the reset handler zero everything from
+       AXI SRAM up to 0x3000_0000 and bus-fault on the gap. */
     .dma_buffers (NOLOAD) : ALIGN(32)
     {
         *(.dma_buffers .dma_buffers.*);
         . = ALIGN(32);
     } > SRAM12
 }
-INSERT AFTER .bss;
+INSERT AFTER .uninit;
