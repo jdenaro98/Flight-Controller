@@ -63,9 +63,11 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 ## CONTROL (gains; autotune writes these)
 | Param | Type | Notes |
 |-------|------|-------|
-| `rate.kp`, `rate.ki`, `rate.kd`, `rate.kff` | [f32;3] | Per axis, acting on normalized torque (ICD-003) |
-| `rate.dterm_lpf_hz` | f32 | |
-| `rate.i_limit` | [f32;3] | |
+| `rate.kp`, `rate.ki`, `rate.kd` | [f32;3] | Per axis, acting on normalized torque (ICD-003): per rad/s, per rad, per rad/s². kd acts on the measured rate. 7" defaults [0.19, 0.19, 0.4], [0.6, 0.6, 0.4], [0.0085, 0.0085, 0] (`models/fsw/rate_ctrl_params.m`) |
+| `rate.kff` | [f32;3] | Feed-forward on the filtered setpoint derivative, normalized torque per rad/s² (that is, seconds). kff = kd gives the setpoint a D-on-error response. Default [0.0085, 0.0085, 0] |
+| `rate.dterm_lpf_hz` | f32 | First-order low-pass on the D-term. Default 100 |
+| `rate.ff_lpf_hz` | f32 | First-order low-pass on the feed-forward derivative (the attitude loop updates the setpoint at 500 Hz). Default 50 |
+| `rate.i_limit` | [f32;3] | Integrator clamp, normalized torque. Default 0.3 |
 | `att.kp` | [f32;3] | |
 | `att.rate_limit` | [f32;3] | rad/s |
 | `pos.kp`, `vel.kp`, `vel.ki`, `vel.kd` | [f32;3] | |
@@ -124,4 +126,4 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 
 ## Open items
 - [ ] Format of the single source-of-truth parameter file and the generator for Rust + MATLAB.
-- [ ] Reference airframe for the plant model until the real frame is chosen.
+- [ ] Reference airframe for the plant model until the real frame is chosen. The vehicle is a 7" quad-X (2026-10-28). Placeholder set: `plant_params('7in')` and `propulsion_params('quad_x_7in')`: 1.0 kg on 6S, motors 0.11 m off each axis, inertia [7e-3, 7e-3, 13e-3] kg·m², kt 3.0e-6, kq 5.4e-8, omega_max 2300 rad/s, tau_motor 0.045 s. The defaults (and the examples in this ICD) are still the 5" set that models 1 to 5 were verified with; switch them, and refresh those tests' expected values, when the real frame is weighed and thrust-stand data exists.

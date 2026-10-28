@@ -1,13 +1,15 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the models and harnesses.
-%   Assigns ActuatorCommand, BaroSample, BodyWrench, EnvState, GpsFix,
-%   HomePosition, ImuSample, KinematicState, MagSample, MotorState,
-%   PlantTruth and VehicleState in the base workspace (where Simulink
-%   resolves bus types) and also returns them in a struct. Field names, units
-%   and frames follow ICD-000, ICD-001, ICD-002, ICD-004 and ICD-006.
+%   Assigns ActuatorCommand, AllocationStatus, BaroSample, BodyWrench,
+%   EnvState, FlightMode, GpsFix, HomePosition, ImuSample, KinematicState,
+%   MagSample, MotorState, PlantTruth, RateSetpoint, TorqueThrustDemand and
+%   VehicleState in the base workspace (where Simulink resolves bus types)
+%   and also returns them in a struct. Field names, units and frames follow
+%   ICD-000 to ICD-004 and ICD-006.
 %   Plant buses are double (plant precision) except time stamps and flags.
 %   Flight-core buses (ActuatorCommand, ICD-001 sensors, VehicleState,
-%   HomePosition) are single, as the flight core uses them.
+%   HomePosition, the ICD-003 control chain) are single, as the flight core
+%   uses them.
 
 % ICD-001 sensor messages, exactly as the flight core receives them (single,
 % except lat/lon double and integer time stamps and counters).
@@ -56,6 +58,32 @@ buses.ActuatorCommand = makeBus('Normalized motor commands from allocation (ICD-
     el('motor',      8, '',   'single')
     el('num_motors', 1, '',   'uint8')
     el('armed',      1, '',   'boolean')
+    });
+
+% ICD-003 control chain (single, as the flight core uses it).
+buses.FlightMode = makeBus('Flight mode and controller enables (ICD-003)', {
+    el('t_us',            1, 'us', 'uint64')
+    el('mode',            1, '',   'uint8')
+    el('armed',           1, '',   'boolean')
+    el('flags',           1, '',   'uint16')
+    el('failsafe_reason', 1, '',   'uint8')
+    });
+
+buses.RateSetpoint = makeBus('Body-rate setpoint (ICD-003)', {
+    el('t_us',      1, 'us',    'uint64')
+    el('rate_b_sp', 3, 'rad/s', 'single')
+    el('thrust',    1, '',      'single')
+    });
+
+buses.TorqueThrustDemand = makeBus('Normalized torque and thrust demand to allocation (ICD-003)', {
+    el('t_us',     1, 'us', 'uint64')
+    el('torque_b', 3, '',   'single')
+    el('thrust',   1, '',   'single')
+    });
+
+buses.AllocationStatus = makeBus('Saturation feedback from allocation (ICD-003)', {
+    el('t_us',      1, 'us', 'uint64')
+    el('saturated', 4, '',   'boolean')
     });
 
 buses.BodyWrench = makeBus('Body-frame force and moment at the CG (ICD-006)', {

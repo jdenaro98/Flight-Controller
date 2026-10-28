@@ -2,7 +2,10 @@ function pp = propulsion_params(preset)
 %PROPULSION_PARAMS Default parameters for plant_propulsion.
 %   pp = propulsion_params() returns the 5" quad-X set; pp =
 %   propulsion_params('hex_x') returns a hex-X with the same motors and arm
-%   radius. The model reads it as the base workspace variable `pp`. Tests
+%   radius. pp = propulsion_params('quad_x_7in') returns the 7" quad-X (the
+%   project's vehicle; placeholder motor and prop numbers until there is
+%   thrust-stand data). The 5" set stays the default because models 1 to 5
+%   were verified with it. The model reads it as the base workspace variable `pp`. Tests
 %   copy it, change fields, and pass it back with
 %   Simulink.SimulationInput/setVariable.
 %
@@ -17,8 +20,12 @@ if nargin < 1
 end
 
 arm = 0.08;                               % m, x and y offset of each quad-X motor
+is7 = strcmpi(preset, 'quad_x_7in');
+if is7
+    arm = 0.11;                           % m, ~310 mm motor-to-motor diagonal
+end
 switch lower(preset)
-    case 'quad_x'
+    case {'quad_x', 'quad_x_7in'}
         pos_xy = arm*[ 1 -1  1 -1
                        1 -1 -1  1];
         dir = [1 1 -1 -1];
@@ -51,9 +58,20 @@ pp.prop.idle = 0.05;                      % minimum armed output
 % prop.thrust_expo: thrust_norm = (1-e)*u_esc + e*u_esc^2 and
 % omega_ss = omega_max*sqrt(thrust_norm). e = 1 gives omega_ss = omega_max*u_esc.
 pp.prop.plant_thrust_curve = 1;
+if is7
+    % 7" prop on a 2806.5 1300 KV class motor, 6S (placeholders): 15.9 N
+    % per motor at full command, thrust-to-weight ~6.5 at 1.0 kg.
+    pp.prop.kt = 3.0e-6;                  % N/(rad/s)^2
+    pp.prop.kq = 5.4e-8;                  % N*m/(rad/s)^2 (kq/kt = 0.018 m)
+    pp.prop.omega_max = 2300;             % rad/s (~22,000 rpm loaded)
+    pp.prop.tau_motor = 0.045;            % s, heavier prop than the 5"
+end
 
 % BATTERY (ICD-005). No sag yet: batt_v = cells*v_cell_nominal.
 pp.batt.cells = 4;
+if is7
+    pp.batt.cells = 6;
+end
 pp.batt.v_cell_nominal = 4.0;             % V/cell
 
 % Sim-only options and initial conditions
