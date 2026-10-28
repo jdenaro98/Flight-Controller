@@ -1,12 +1,13 @@
 function buses = define_buses()
-%DEFINE_BUSES Create the Simulink.Bus objects shared by the plant and harness models.example.
+%DEFINE_BUSES Create the Simulink.Bus objects shared by the models and harnesses.
 %   Assigns ActuatorCommand, BaroSample, BodyWrench, EnvState, GpsFix,
-%   ImuSample, KinematicState, MagSample, MotorState, PlantTruth and
-%   VehicleState in the base workspace (where Simulink resolves bus types)
-%   and also returns them in a struct. Field names, units and frames follow
-%   ICD-000, ICD-001, ICD-002, ICD-004 and ICD-006. Plant buses are double (plant
-%   precision) except time stamps and flags; ActuatorCommand keeps the
-%   flight core's single and the plant casts it at its input.
+%   HomePosition, ImuSample, KinematicState, MagSample, MotorState,
+%   PlantTruth and VehicleState in the base workspace (where Simulink
+%   resolves bus types) and also returns them in a struct. Field names, units
+%   and frames follow ICD-000, ICD-001, ICD-002, ICD-004 and ICD-006.
+%   Plant buses are double (plant precision) except time stamps and flags.
+%   Flight-core buses (ActuatorCommand, ICD-001 sensors, VehicleState,
+%   HomePosition) are single, as the flight core uses them.
 
 % ICD-001 sensor messages, exactly as the flight core receives them (single,
 % except lat/lon double and integer time stamps and counters).
@@ -98,24 +99,32 @@ buses.PlantTruth = makeBus('Truth signals for sensor models and tests (ICD-006)'
     el('on_ground',        1, '', 'boolean')
     });
 
-% ICD-002 VehicleState. The flight core uses single; the plant's truth copy
-% is double and gets cast at the truth/estimate switch in the harness.
-buses.VehicleState = makeBus('Vehicle state, truth copy from the plant (ICD-002)', {
-    el('t_us',        1, 'us', 'uint64')
-    el('q_nb',        4, '')
-    el('rate_b',      3, 'rad/s')
-    el('ang_accel_b', 3, 'rad/s^2')
-    el('accel_n',     3, 'm/s^2')
-    el('vel_n',       3, 'm/s')
-    el('pos_n',       3, 'm')
-    el('gyro_bias_b', 3, 'rad/s')
-    el('att_valid',   1, '', 'boolean')
-    el('vel_valid',   1, '', 'boolean')
-    el('pos_valid',   1, '', 'boolean')
-    el('alt_valid',   1, '', 'boolean')
-    el('att_std_rad', 1, 'rad')
-    el('pos_std_m',   3, 'm')
-    el('on_ground',   1, '', 'boolean')
+% ICD-002 VehicleState, single as the flight core uses it. plant_6dof's truth
+% copy is cast to single too, so the truth/estimate switch is a plain switch.
+buses.VehicleState = makeBus('Vehicle state from the estimator or the plant truth (ICD-002)', {
+    el('t_us',        1, 'us',      'uint64')
+    el('q_nb',        4, '',        'single')
+    el('rate_b',      3, 'rad/s',   'single')
+    el('ang_accel_b', 3, 'rad/s^2', 'single')
+    el('accel_n',     3, 'm/s^2',   'single')
+    el('vel_n',       3, 'm/s',     'single')
+    el('pos_n',       3, 'm',       'single')
+    el('gyro_bias_b', 3, 'rad/s',   'single')
+    el('att_valid',   1, '',        'boolean')
+    el('vel_valid',   1, '',        'boolean')
+    el('pos_valid',   1, '',        'boolean')
+    el('alt_valid',   1, '',        'boolean')
+    el('att_std_rad', 1, 'rad',     'single')
+    el('pos_std_m',   3, 'm',       'single')
+    el('on_ground',   1, '',        'boolean')
+    });
+
+buses.HomePosition = makeBus('Origin of the N frame (ICD-002)', {
+    el('t_us',    1, 'us',  'uint64')
+    el('lat_rad', 1, 'rad', 'double')
+    el('lon_rad', 1, 'rad', 'double')
+    el('alt_m',   1, 'm',   'single')
+    el('valid',   1, '',    'boolean')
     });
 
 names = fieldnames(buses);

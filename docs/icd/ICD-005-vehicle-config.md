@@ -72,6 +72,36 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 | `filt.gyro_lpf_hz` | f32 | |
 | `filt.notch_*` | | Static or RPM-tracking notch settings |
 
+## ESTIMATOR (`est`, stage-1 complementary filters; `models/fsw/estimator_params.m`)
+| Param | Type | Unit | Default | Notes |
+|-------|------|------|---------|-------|
+| `est.kp_acc` | f32 | rad/s | 1.0 | Mahony tilt correction gain |
+| `est.kp_mag` | f32 | rad/s | 1.0 | Heading correction gain (mag projected onto the horizontal plane) |
+| `est.ki` | f32 | 1/s | 0.05 | Gyro bias integral gain |
+| `est.ki_err_max` | f32 | rad | 0.05 | Anti-windup: integrate the bias only while the correction error is below this |
+| `est.acc_gps_comp` | bool | | true | Tilt reference from GPS vs IMU velocity change (handles sustained accelerations) |
+| `est.acc_ref_fixes` | u8 | | 10 | Window for that comparison, in fixes (1 s at 10 Hz; at most 12 for the 1.28 s buffer with 100 ms latency) |
+| `est.acc_ref_max_age_s` | f32 | s | 0.3 | Fall back to the gravity reference without a fresh GPS reference |
+| `est.acc_ref_min_mps2` | f32 | m/s² | 0.5 | Use the GPS reference only while GPS shows at least this horizontal acceleration (and not during the post-clip boost) |
+| `est.bias_max` | f32 | rad/s | 0.1 | Clamp on the bias estimate |
+| `est.acc_gating` | bool | | true | Gravity fallback: down-weight accel when \|f\| is away from g |
+| `est.acc_gate` | f32 | | 0.15 | Accel weight 0 at \| \|f\| − g \| ≥ acc_gate·g, linear in between |
+| `est.mag_ref_n` | [f32;3] | G | WMM at home | Expected Earth field |
+| `est.mag_norm_gate` | f32 | | 0.15 | Reject mag if \| \|m\| − \|ref\| \| > gate·\|ref\| |
+| `est.mag_dip_gate` | f32 | rad | 10° | Reject mag if its dip differs from the reference by more |
+| `est.boost_kp`, `est.boost_s` | f32 | rad/s, s | 5, 2 | Tilt gain and duration after an IMU clip |
+| `est.clip_hold_s` | f32 | s | 1 | att_valid false this long after a clip |
+| `est.alt_omega` | f32 | rad/s | 1.5 | Baro + accel altitude filter bandwidth (gains 3ω, 3ω², ω³) |
+| `est.hor_tau_p`, `est.hor_tau_v` | f32 | s | 1.0, 0.5 | GPS position / velocity correction time constants |
+| `est.gps_delay_comp` | bool | | true | Correct at the fix time (ring buffer of past predictions) |
+| `est.gps_max_delay_s` | f32 | s | 0.25 | Older fixes applied without compensation (buffer is 256 ms) |
+| `est.mag_timeout_s`, `est.baro_timeout_s` | f32 | s | 0.5, 0.5 | |
+| `est.gps_vel_timeout_s`, `est.gps_pos_timeout_s` | f32 | s | 1.0, 2.0 | vel_valid / pos_valid drop after this long without a fix |
+| `est.att_std_*`, `est.pos_std_*`, `est.alt_std*` | f32 | | | Uncertainty heuristics (ICD-002) |
+| `est.og_*` | f32 | | | Landed-detector thresholds (placeholder) |
+| `est.home_source` | u8 | | 1 (sim) | 1: home from `est.home_*`; 0: first good 3D GPS fix |
+| `est.home_lat_rad`, `est.home_lon_rad`, `est.home_alt_m` | f64, f64, f32 | rad, m | | Home when home_source = 1 (alt above the ellipsoid) |
+
 ## SENSOR CALIBRATION (written by calibration routines)
 | Param | Type | Notes |
 |-------|------|-------|

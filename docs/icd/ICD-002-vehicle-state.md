@@ -12,7 +12,7 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `t_us` | u64 | µs | | 1 kHz | Time of validity |
 | `q_nb` | [f32;4] | | N<-B | 1 kHz | Unit quaternion, scalar first |
 | `rate_b` | [f32;3] | rad/s | B | 1 kHz | Bias-corrected, filtered body rates |
-| `ang_accel_b` | [f32;3] | rad/s² | B | 1 kHz | Optional; filtered derivative, used for D-term/feed-forward and autotune |
+| `ang_accel_b` | [f32;3] | rad/s² | B | 1 kHz | Optional; filtered derivative, used for D-term/feed-forward and autotune. Stage-1 estimator outputs zeros (controllers differentiate `rate_b`) |
 | `accel_n` | [f32;3] | m/s² | N | 1 kHz | Kinematic acceleration (gravity removed) |
 | `vel_n` | [f32;3] | m/s | N | 1 kHz | |
 | `pos_n` | [f32;3] | m | N | 1 kHz | Relative to `home` |
@@ -25,6 +25,15 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `pos_std_m` | [f32;3] | m | N | | 1-sigma position uncertainty |
 | `on_ground` | bool | | | | Landed detector output |
 
+Stage-1 estimator (`models/fsw/fsw_estimator.slx`, `estimator_step.m`): `rate_b` = `gyro_b` − bias with no extra filtering (the IMU's AAF already filters it). `pos_n(3)` and `vel_n(3)` come from baro + accel and are relative to where the estimator started, assumed to be on the ground at home. GPS altitude is not used yet.
+
+Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_update.m`):
+- `att_std_rad` shrinks toward `est.att_std_min` (0.5°) while accel aiding is on, grows at 0.3°/s while it is gated off, and steps up 5° on an IMU clip. `att_valid` = initialized and `att_std_rad` < 10° and no clip in the last 1 s.
+- `pos_std_m` N/E: h_acc/√2 on each fix, then grows like dead reckoning with a 0.3 m/s² acceleration error. D: 0.3 m with baro, growing 0.5 m/s without.
+- `vel_valid` drops 1 s and `pos_valid` 2 s after the last fix (or when `pos_std_m` N/E exceeds 10 m); `alt_valid` 0.5 s after the last baro sample. These are set so the flags drop before the estimate is unusable.
+- `on_ground` is a placeholder: |f| within 0.5 m/s² of g, rates < 0.1 rad/s, climb rate < 0.3 m/s and within 2 m of the start altitude (baro drift), all for 1 s. Mode logic will replace it once it knows throttle.
+- Tilt reference: while GPS is fresh and shows a horizontal acceleration above 0.5 m/s², the attitude filter compares the velocity change over the last 1 s of fixes from GPS with the one from the IMU (rotated with the estimate), which stays right under sustained accelerations. Otherwise (not accelerating, no GPS, or just after an IMU clip) it uses gravity, down-weighting the accelerometer when |f| is away from g.
+
 ## HomePosition (on arming / on demand)
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
@@ -32,6 +41,8 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `lat_rad`, `lon_rad` | f64 | rad | Origin of `N` |
 | `alt_m` | f32 | m | |
 | `valid` | bool | | |
+
+Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N` matches the plant's home); 0 = the first good 3D GPS fix (for the target once arming exists). `alt_m` is above the WGS-84 ellipsoid (ICD-000).
 
 ## Requirements (to verify in M3)
 - Tilt error < 2° (1σ) in hover with sensor noise and default biases; < 5° during aggressive maneuvers.
@@ -41,4 +52,5 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 
 ## Open items
 - [ ] Decide whether wind estimate lives here or in a separate message.
-- [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target.
+- [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target. The stage-1 complementary estimator runs entirely at 1 kHz, so one 1 kHz VehicleState is enough for now; revisit with the EKF (stage 2).
+- [x] VehicleState is single everywhere, including `plant_6dof`'s truth copy, so the truth/estimate switch is a plain switch.

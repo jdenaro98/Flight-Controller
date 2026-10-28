@@ -12,7 +12,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | Folder | What lives there |
 |---|---|
 | `docs/` | Roadmap, interface control documents (`icd/`), design decisions (`decisions/`) |
-| `models/` | Simulink: `plant/` (vehicle, motors, sensors), `gnc/` (estimator, controllers, mixer), `test-vectors/` (exported data the Rust tests replay) |
+| `models/` | Simulink (see [models/README.md](models/README.md)): `plant/` (vehicle, motors, environment), `sensors/` (sensor models), `fsw/` (flight-software algorithms: estimator, later controllers and mixer), `lib/` and `common/` (shared functions and buses), `test-vectors/` (exported data the Rust tests replay) |
 | `fsw/` | Rust flight software, one Cargo workspace |
 | `fsw/crates/fc-msgs` | Message types from the ICDs, shared by everything |
 | `fsw/crates/fc-hal` | Traits a board must provide (IMU, GPS, motors, ...) |
@@ -41,6 +41,14 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
    cargo run --release
    ```
    The three user LEDs cycle and `NUCLEO-H723ZG up` prints in the terminal.
+
+## Toolchain
+
+| Part | Tools |
+|------|-------|
+| Flight software (`fsw/`) | Rust via rustup (version pinned in `fsw/rust-toolchain.toml`), probe-rs for flashing |
+| Models (`models/`) | MATLAB + Simulink R2026b. Optional: Simulink Coder (code generation check), Embedded Coder (ERT), Aerospace Toolbox (regenerating WMM/geoid constants). Details, build and test instructions in [models/README.md](models/README.md) |
+| Pin planning (`hw/`) | STM32CubeMX (optional, planning only) |
 
 ## Using CubeMX
 
