@@ -1,9 +1,9 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the models and harnesses.
-%   Assigns ActuatorCommand, AllocationStatus, BaroSample, BodyWrench,
-%   EnvState, FlightMode, GpsFix, HomePosition, ImuSample, KinematicState,
-%   MagSample, MotorState, PlantTruth, RateSetpoint, TorqueThrustDemand and
-%   VehicleState in the base workspace (where Simulink resolves bus types)
+%   Assigns ActuatorCommand, AllocationStatus, AttitudeSetpoint, BaroSample,
+%   BodyWrench, EnvState, FlightMode, GpsFix, HomePosition, ImuSample,
+%   KinematicState, MagSample, MotorState, PlantTruth, RateSetpoint,
+%   TorqueThrustDemand and VehicleState in the base workspace (where Simulink resolves bus types)
 %   and also returns them in a struct. Field names, units and frames follow
 %   ICD-000 to ICD-004 and ICD-006.
 %   Plant buses are double (plant precision) except time stamps and flags.
@@ -67,6 +67,13 @@ buses.FlightMode = makeBus('Flight mode and controller enables (ICD-003)', {
     el('armed',           1, '',   'boolean')
     el('flags',           1, '',   'uint16')
     el('failsafe_reason', 1, '',   'uint8')
+    });
+
+buses.AttitudeSetpoint = makeBus('Attitude setpoint (ICD-003)', {
+    el('t_us',        1, 'us',    'uint64')
+    el('q_nb_sp',     4, '',      'single')
+    el('yaw_rate_ff', 1, 'rad/s', 'single')
+    el('thrust',      1, '',      'single')
     });
 
 buses.RateSetpoint = makeBus('Body-rate setpoint (ICD-003)', {

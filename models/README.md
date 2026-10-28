@@ -10,7 +10,7 @@ Developed and tested with **MATLAB/Simulink R2026b** (macOS, Apple silicon). Not
 |---------|-----------|-----------|
 | MATLAB | Everything | Required |
 | Simulink | Every model and test (MATLAB Function blocks are part of Simulink; no Stateflow license needed) | Required |
-| Simulink Coder | `fsw_estimator` test 12 and `fsw_rate_ctrl` test 14: code generation check (GRT target, reusable function, Cortex-M hardware settings). The tests skip that part without the license | Optional |
+| Simulink Coder | `fsw_estimator` test 12, `fsw_rate_ctrl` test 14 and `fsw_attitude_ctrl` test 12: code generation check (GRT target, reusable function, Cortex-M hardware settings). The tests skip that part without the license | Optional |
 | Embedded Coder | ERT code generation for the `fsw_*` models. The build scripts pick ERT when it is licensed, GRT otherwise | Optional |
 | Aerospace Toolbox | Regenerating the hard-coded WMM field (`wrldmagm`) and geoid height (`geoidheight`) in `plant/environment_params.m` when the home location changes, and the `plant_environment` test 3 cross-check (skipped without the license) | Optional |
 
@@ -22,11 +22,11 @@ The MATLAB MCP server used during development is an optional aid, not a dependen
 
 | Folder | Contents |
 |--------|----------|
-| `common/` | `define_buses.m`: every Simulink bus (ICD-001/002/004/006) |
+| `common/` | `define_buses.m`: every Simulink bus (ICD-001/002/003/004/006) |
 | `lib/` | Shared MATLAB functions used by the models and tests: `quat/`, `geometry/` (motor wrench, mounting rotations), `atmosphere/` (ISA), `geodesy/` (NED/ECEF/LLA) |
 | `plant/` | `plant_6dof` (rigid body), `plant_propulsion` (ESC, motors, props), `plant_environment` (gravity, atmosphere, mag field, wind) |
 | `sensors/` | `sensor_models`: truth to ICD-001 sensor messages (ICM-42688-P, QMC5883, BMP388, u-blox M10) |
-| `fsw/` | Flight software: `fsw_estimator` (stage-1 complementary estimator), `fsw_rate_ctrl` (body-rate PID, ICD-003). Single precision, 1 kHz, codegen-friendly; the `.m` files are the Rust port source |
+| `fsw/` | Flight software: `fsw_estimator` (stage-1 complementary estimator), `fsw_rate_ctrl` (body-rate PID, ICD-003), `fsw_attitude_ctrl` (tilt-priority attitude P, ICD-003, 500 Hz). Single precision, 1 kHz unless noted, codegen-friendly; the `.m` files are the Rust port source |
 | `test-vectors/` | Data exported by the tests for the Rust side to replay |
 
 ## Paths
@@ -49,6 +49,7 @@ Each model is rebuilt from scratch by its script; run it after editing the scrip
 | `sensor_models` | `sensors/build_sensor_models.m` | `sensors/sensor_params.m` (`sp`) |
 | `fsw_estimator` | `fsw/build_fsw_estimator.m` | `fsw/estimator_params.m` (`est`, ICD-005 `est.*`) |
 | `fsw_rate_ctrl` | `fsw/build_fsw_rate_ctrl.m` | `fsw/rate_ctrl_params.m` (`rate`, ICD-005 `rate.*`) |
+| `fsw_attitude_ctrl` | `fsw/build_fsw_attitude_ctrl.m` | `fsw/att_ctrl_params.m` (`att`, ICD-005 `att.*`) |
 
 ## Running the tests
 
@@ -62,12 +63,15 @@ Each suite has a runner that prints a detailed log and saves the results. Times 
 | `sensor_models` | `sensors/run_sensor_models_tests` | 10 | ~3 min |
 | `fsw_estimator` | `fsw/run_fsw_estimator_tests` | 13 | ~8 min (closed-loop runs) |
 | `fsw_rate_ctrl` | `fsw/run_fsw_rate_ctrl_tests` | 14 | ~2.5 min |
+| `fsw_attitude_ctrl` | `fsw/run_fsw_attitude_ctrl_tests` | 13 | ~5 min |
 
 `results = runtests('test_<model>')` also works for a quick run without saving.
 
 The `fsw_estimator` tests fly the plant + sensors + estimator in a closed-loop harness (`fsw/build_estimator_harness.m`) using a **test-only** truth-feedback stabilizer (`fsw/test_stabilizer_step.m`). Neither is flight software.
 
 The `fsw_rate_ctrl` tests fly the 7" quad placeholders in `fsw/build_rate_ctrl_harness.m`: plant + sensors + `fsw_estimator` + `fsw_rate_ctrl`, with a **test-only** mixer (`fsw/test_mixer_step.m`) standing in for `fsw_allocation` until model 9 exists. Neither is flight software. Test 10 measures the loop margins by injecting a multisine at the controller output.
+
+The `fsw_attitude_ctrl` tests use `fsw/build_att_ctrl_harness.m`, the same harness with `fsw_attitude_ctrl` (500 Hz) in front of `fsw_rate_ctrl` and a switch at the ICD-002 boundary. Tests 8 to 11 feed truth `VehicleState` to both controllers (M2 controller verification); test 13 flies on `fsw_estimator` to record how far the estimate drifts during a held tilt. Test 9 measures the outer-loop margins by injecting a multisine body-rate setpoint between the two controllers.
 
 Vehicle parameters: the vehicle is a 7" quad. `plant_params('7in')` and `propulsion_params('quad_x_7in')` hold its placeholder numbers (ICD-005 open items); the no-argument defaults are still the 5" set models 1 to 5 were verified with.
 
@@ -78,5 +82,6 @@ Vehicle parameters: the vehicle is a 7" quad. `plant_params('7in')` and `propuls
 | Test results and key numbers | `<folder>/results/*_test_results.mat`, `*_test_metrics.mat` | No (`models/**/results/` is ignored) |
 | Estimator back-to-back vectors | `test-vectors/estimator/` (see its README) | README only; the data (~54 MB) is regenerated by `fsw_estimator` test 13 |
 | Rate controller back-to-back vectors | `test-vectors/rate_ctrl/` (see its README) | README only; the data (~4 MB) is regenerated by `fsw_rate_ctrl` test 8 |
+| Attitude controller back-to-back vectors | `test-vectors/att_ctrl/` (see its README) | README only; the data (~2 MB) is regenerated by `fsw_attitude_ctrl` test 7 |
 | Build caches | `slprj/`, `*.slxc`, generated code folders | No (ignored) |
 | Temporary harnesses | Temporary folders made by the tests | No |

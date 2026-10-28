@@ -68,8 +68,8 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 | `rate.dterm_lpf_hz` | f32 | First-order low-pass on the D-term. Default 100 |
 | `rate.ff_lpf_hz` | f32 | First-order low-pass on the feed-forward derivative (the attitude loop updates the setpoint at 500 Hz). Default 50 |
 | `rate.i_limit` | [f32;3] | Integrator clamp, normalized torque. Default 0.3 |
-| `att.kp` | [f32;3] | |
-| `att.rate_limit` | [f32;3] | rad/s |
+| `att.kp` | [f32;3] | Attitude P gain per axis, rad/s per rad of error (ICD-003; the yaw entry also sets the tilt-priority weight `yaw_w` = kp_yaw/kp_roll). 7" default [20, 20, 3] (`models/fsw/att_ctrl_params.m`): 3.3 Hz roll/pitch crossover, 0.46 Hz yaw |
+| `att.rate_limit` | [f32;3] | Clamp on the rate setpoint, rad/s, after the yaw feed-forward. Default [3.5, 3.5, 1.5] (angle mode) |
 | `pos.kp`, `vel.kp`, `vel.ki`, `vel.kd` | [f32;3] | |
 | `filt.gyro_lpf_hz` | f32 | |
 | `filt.notch_*` | | Static or RPM-tracking notch settings |
