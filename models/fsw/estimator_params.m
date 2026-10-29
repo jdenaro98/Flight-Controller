@@ -28,6 +28,10 @@ est.acc_ref_max_age_s = s(0.3);       % fall back to gravity if no fresh GPS ref
 est.acc_ref_min_mps2 = s(0.5);        % use the GPS reference only above this horizontal acceleration
 est.acc_gating = true;                % fallback: down-weight accel when |f| is away from g
 est.acc_gate = s(0.15);               % accel weight is 0 when | |f| - g | >= acc_gate*g
+est.acc_err_gating = true;            % fallback: down-weight accel when its tilt error is large
+est.acc_err_lo = s(deg2rad(2));       % rad, full weight below this gravity-reference error
+est.acc_err_hi = s(deg2rad(5));       % rad, zero weight above (0.34 to 0.86 m/s^2 sideways)
+est.acc_err_hold_s = s(0.5);            % s, a large error lasting this long is corrected anyway
 est.mag_ref_n = s(envp.mag_n);        % G, expected field at home (WMM, same as the sim)
 est.mag_norm_gate = s(0.15);          % reject mag if | |m| - |ref| | > gate*|ref|
 est.mag_dip_gate = s(deg2rad(10));    % reject mag if its dip differs from ref by more

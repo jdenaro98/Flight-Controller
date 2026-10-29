@@ -14,6 +14,7 @@ x.att_std = est.att_std_max;          % 1-sigma tilt, rad
 x.boost = z(1);                       % s left of the post-clip gain boost
 x.clip_hold = z(1);                   % s left of att_valid = false after a clip
 x.mag_ok = false;                     % last mag sample passed the gates
+x.acc_err_t = z(1);                   % s the gravity tilt error has been above acc_err_lo
 
 % Latest aiding samples (held between arrivals). The last-seen time stamps
 % start at intmax so a first sample with t_us = 0 still counts as new.

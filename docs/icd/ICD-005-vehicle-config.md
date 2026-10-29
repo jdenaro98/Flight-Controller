@@ -88,6 +88,9 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 | `est.bias_max` | f32 | rad/s | 0.1 | Clamp on the bias estimate |
 | `est.acc_gating` | bool | | true | Gravity fallback: down-weight accel when \|f\| is away from g |
 | `est.acc_gate` | f32 | | 0.15 | Accel weight 0 at \| \|f\| − g \| ≥ acc_gate·g, linear in between |
+| `est.acc_err_gating` | bool | | true | Gravity fallback: down-weight accel when the tilt error it implies is large (held bank while accelerating sideways) |
+| `est.acc_err_lo`, `est.acc_err_hi` | f32 | rad | 2°, 5° | Full weight below lo, zero above hi, linear in between (0.34 to 0.86 m/s² of sideways acceleration) |
+| `est.acc_err_hold_s` | f32 | s | 0.5 | A large error lasting this long is corrected at full weight anyway (no lockout without GPS) |
 | `est.mag_ref_n` | [f32;3] | G | WMM at home | Expected Earth field |
 | `est.mag_norm_gate` | f32 | | 0.15 | Reject mag if \| \|m\| − \|ref\| \| > gate·\|ref\| |
 | `est.mag_dip_gate` | f32 | rad | 10° | Reject mag if its dip differs from the reference by more |

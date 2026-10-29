@@ -5,9 +5,20 @@ function x = est_attitude_update(x, gyro_b, accel_b, est)
 %   Tilt reference: the GPS acceleration reference from est_gps_accel_ref.m
 %   while it is fresh and GPS shows a real horizontal acceleration (handles
 %   sustained accelerations); otherwise gravity, with the accel
-%   down-weighted when |f| is away from g. Gravity is the better reference
+%   down-weighted when |f| is away from g and when the tilt error it
+%   implies is large (see below). Gravity is the better reference
 %   when not accelerating (no GPS velocity noise), and right after an IMU
 %   clip (the GPS reference window holds the corrupted samples).
+%   Tilt-error gate: a multirotor's accelerometer measures thrust (plus
+%   drag), not gravity, so while it holds a bank and accelerates sideways
+%   the gravity reference says "level" and the correction drags the
+%   estimate off by the bank angle at kp_acc. |f| barely changes (1.5% at
+%   10 deg), so the norm gate misses it. A real estimator error grows slowly
+%   (gyro bias) and is kept small by this same correction, so a gravity
+%   error above acc_err_lo is taken as horizontal acceleration: the weight
+%   falls linearly to 0 at acc_err_hi. If the error stays large for
+%   acc_err_hold_s, it is taken as real and corrected at full weight again
+%   (no permanent lockout without GPS). The post-clip boost bypasses it.
 %   Error convention (Mahony): e = v_measured x v_predicted, both in body;
 %   omega_used = gyro - bias + kp*e, bias_dot = -ki*e.
 %#codegen
@@ -30,7 +41,22 @@ elseif nf > 0.1*g
     if est.acc_gating
         w_acc = max(zeros('like', g), 1 - abs(nf - g)/(est.acc_gate*g));
     end
-    e_acc = w_acc*cross(-accel_b/nf, R(3, :).');
+    e_g = cross(-accel_b/nf, R(3, :).');
+    if est.acc_err_gating && x.boost <= 0
+        s_lo = sin(est.acc_err_lo);
+        s_hi = sin(est.acc_err_hi);
+        w_err = min(max((s_hi - norm(e_g))/(s_hi - s_lo), zeros('like', g)), ones('like', g));
+        if w_err < 1
+            x.acc_err_t = x.acc_err_t + dt;
+        else
+            x.acc_err_t = zeros('like', g);
+        end
+        if x.acc_err_t > est.acc_err_hold_s
+            w_err = ones('like', g);
+        end
+        w_acc = w_acc*w_err;
+    end
+    e_acc = w_acc*e_g;
 end
 
 % Mag: heading only. Project measured and reference fields onto the

@@ -8,8 +8,13 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
     %   fsw_attitude_ctrl + fsw_rate_ctrl + a TEST-ONLY mixer, starting in
     %   hover 50 m up, with truth VehicleState into the controllers (M2: the
     %   switch at the ICD-002 boundary). Test 13 flies the large step on
+<<<<<<< ours
     %   the estimate instead and records how far it drifts from truth.
     %   Test 12 is the code generation check, run last. Key numbers go to
+=======
+    %   fsw_estimator instead and checks the estimate stays with truth.
+    %   Test 12 is the code generation check. Key numbers go to
+>>>>>>> theirs
     %   results/fsw_attitude_ctrl_test_metrics.mat.
     %
     %   Run: run_fsw_attitude_ctrl_tests  (also saves the results .mat)
@@ -411,8 +416,13 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             mdl = 'fsw_attitude_ctrl';
             genOnly = get_param(mdl, 'GenCodeOnly');
             set_param(mdl, 'GenCodeOnly', 'on');
+<<<<<<< ours
             % Leave the model clean: the harness can't be saved while a
             % model it references is dirty.
+=======
+            % Restore the setting and leave the model clean, or later
+            % harness builds refuse to save a model that references it.
+>>>>>>> theirs
             restore = onCleanup(@() set_param(mdl, 'GenCodeOnly', genOnly, 'Dirty', 'off'));
             try
                 slbuild(mdl);
@@ -434,6 +444,35 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.verifyTrue(m.codegen_ok, msg);
             tc.verifyEqual(m.double_tokens, 0);
         end
+<<<<<<< ours
+=======
+
+        function t13_large_step_on_estimate(tc)
+            % Same step with fsw_estimator in the loop. A multirotor's
+            % accelerometer sees thrust, not gravity, so a plain gravity
+            % tilt reference pulls the estimate towards level while the
+            % vehicle holds a bank and accelerates sideways (before the GPS
+            % reference of ICD-002 has a window of it). Before the
+            % estimator's tilt-error gate (est.acc_err_*) this step left the
+            % estimate 5.2 deg off and the vehicle at 24.5 deg true.
+            r = tc.getRun('large_step_est');
+            m = tc.largeStepMetrics(r);
+            et = tc.eulerTruth(r);
+            n = numel(r.t);
+            ee = zeros(n, 3);
+            for k = 1:n
+                ee(k, :) = dcm_to_euler(quat_to_dcm(r.est.q_nb(k, :).')).';
+            end
+            k = r.t >= 1;
+            m.max_est_roll_err_deg = rad2deg(max(abs(et(k, 1) - ee(k, 1))));
+            m.final_est_roll_err_deg = rad2deg(et(end, 1) - ee(end, 1));
+            m.final_true_roll_deg = rad2deg(et(end, 1));
+            tc.record('t13_large_step_on_estimate', m);
+            tc.verifyLessThan(m.max_est_roll_err_deg, 1);
+            tc.verifyLessThan(abs(m.final_true_roll_deg - 20), 1);
+            tc.verifyLessThan(m.settle_5pct_s, 0.5);
+        end
+>>>>>>> theirs
     end
 
     methods
