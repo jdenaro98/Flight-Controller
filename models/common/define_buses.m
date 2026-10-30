@@ -2,8 +2,8 @@ function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the models and harnesses.
 %   Assigns ActuatorCommand, AllocationStatus, AttitudeSetpoint, BaroSample,
 %   BodyWrench, EnvState, FlightMode, GpsFix, HomePosition, ImuSample,
-%   KinematicState, MagSample, MotorState, PlantTruth, RateSetpoint,
-%   TorqueThrustDemand and VehicleState in the base workspace (where Simulink resolves bus types)
+%   KinematicState, MagSample, MotorState, PlantTruth, PositionSetpoint,
+%   RateSetpoint, TorqueThrustDemand and VehicleState in the base workspace (where Simulink resolves bus types)
 %   and also returns them in a struct. Field names, units and frames follow
 %   ICD-000 to ICD-004 and ICD-006.
 %   Plant buses are double (plant precision) except time stamps and flags.
@@ -67,6 +67,17 @@ buses.FlightMode = makeBus('Flight mode and controller enables (ICD-003)', {
     el('armed',           1, '',   'boolean')
     el('flags',           1, '',   'uint16')
     el('failsafe_reason', 1, '',   'uint8')
+    });
+
+% NaN in a pos_n axis = not position-controlled; NaN vel_n/accel_n = no
+% feed-forward; NaN yaw_rad = hold the heading (and integrate yaw_rate).
+buses.PositionSetpoint = makeBus('Position, velocity and heading setpoint (ICD-003)', {
+    el('t_us',     1, 'us',    'uint64')
+    el('pos_n',    3, 'm',     'single')
+    el('vel_n',    3, 'm/s',   'single')
+    el('accel_n',  3, 'm/s^2', 'single')
+    el('yaw_rad',  1, 'rad',   'single')
+    el('yaw_rate', 1, 'rad/s', 'single')
     });
 
 buses.AttitudeSetpoint = makeBus('Attitude setpoint (ICD-003)', {

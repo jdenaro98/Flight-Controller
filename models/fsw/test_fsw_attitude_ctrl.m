@@ -8,13 +8,8 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
     %   fsw_attitude_ctrl + fsw_rate_ctrl + a TEST-ONLY mixer, starting in
     %   hover 50 m up, with truth VehicleState into the controllers (M2: the
     %   switch at the ICD-002 boundary). Test 13 flies the large step on
-<<<<<<< ours
-    %   the estimate instead and records how far it drifts from truth.
-    %   Test 12 is the code generation check, run last. Key numbers go to
-=======
     %   fsw_estimator instead and checks the estimate stays with truth.
     %   Test 12 is the code generation check. Key numbers go to
->>>>>>> theirs
     %   results/fsw_attitude_ctrl_test_metrics.mat.
     %
     %   Run: run_fsw_attitude_ctrl_tests  (also saves the results .mat)
@@ -380,30 +375,6 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.verifyLessThan(m.final_err, 0.05);
         end
 
-        function t13_large_step_on_estimate(tc)
-            % Same step with fsw_estimator in the loop. Recorded for the
-            % estimator: a multirotor's accelerometer sees thrust, not
-            % gravity, so the stage-1 tilt correction (est.kp_acc) pulls the
-            % estimate towards the thrust axis while the vehicle holds a
-            % tilt and accelerates sideways (below the 0.5 m/s^2 GPS
-            % reference threshold of ICD-002 at first).
-            r = tc.getRun('large_step_est');
-            m = tc.largeStepMetrics(r);
-            et = tc.eulerTruth(r);
-            n = numel(r.t);
-            ee = zeros(n, 3);
-            for k = 1:n
-                ee(k, :) = dcm_to_euler(quat_to_dcm(r.est.q_nb(k, :).')).';
-            end
-            k = r.t >= 1;
-            m.max_est_roll_err_deg = rad2deg(max(abs(et(k, 1) - ee(k, 1))));
-            m.final_est_roll_err_deg = rad2deg(et(end, 1) - ee(end, 1));
-            m.final_true_roll_deg = rad2deg(et(end, 1));
-            tc.record('t13_large_step_on_estimate', m);
-            % Sanity only: it stays upright and near the setpoint.
-            tc.verifyLessThan(abs(m.final_true_roll_deg - 20), 10);
-        end
-
         function t12_codegen(tc)
             gen = tc.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture).Folder;
             cfg = Simulink.fileGenControl('getConfig');
@@ -416,13 +387,8 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             mdl = 'fsw_attitude_ctrl';
             genOnly = get_param(mdl, 'GenCodeOnly');
             set_param(mdl, 'GenCodeOnly', 'on');
-<<<<<<< ours
-            % Leave the model clean: the harness can't be saved while a
-            % model it references is dirty.
-=======
             % Restore the setting and leave the model clean, or later
             % harness builds refuse to save a model that references it.
->>>>>>> theirs
             restore = onCleanup(@() set_param(mdl, 'GenCodeOnly', genOnly, 'Dirty', 'off'));
             try
                 slbuild(mdl);
@@ -444,8 +410,6 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.verifyTrue(m.codegen_ok, msg);
             tc.verifyEqual(m.double_tokens, 0);
         end
-<<<<<<< ours
-=======
 
         function t13_large_step_on_estimate(tc)
             % Same step with fsw_estimator in the loop. A multirotor's
@@ -472,7 +436,6 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             tc.verifyLessThan(abs(m.final_true_roll_deg - 20), 1);
             tc.verifyLessThan(m.settle_5pct_s, 0.5);
         end
->>>>>>> theirs
     end
 
     methods

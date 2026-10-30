@@ -70,7 +70,17 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 | `rate.i_limit` | [f32;3] | Integrator clamp, normalized torque. Default 0.3 |
 | `att.kp` | [f32;3] | Attitude P gain per axis, rad/s per rad of error (ICD-003; the yaw entry also sets the tilt-priority weight `yaw_w` = kp_yaw/kp_roll). 7" default [20, 20, 3] (`models/fsw/att_ctrl_params.m`): 3.3 Hz roll/pitch crossover, 0.46 Hz yaw |
 | `att.rate_limit` | [f32;3] | Clamp on the rate setpoint, rad/s, after the yaw feed-forward. Default [3.5, 3.5, 1.5] (angle mode) |
-| `pos.kp`, `vel.kp`, `vel.ki`, `vel.kd` | [f32;3] | |
+| `pos.kp` | [f32;3] | Position P gain, (m/s) per m, N/E/D. 7" default [1, 1, 1] (`models/fsw/pos_ctrl_params.m`): about 0.16 Hz |
+| `pos.vel_kp`, `pos.vel_ki`, `pos.vel_kd` | [f32;3] | Velocity PID (were `vel.*`; one struct with the position gains), m/s² per m/s, per m, per m/s² (kd on the measured `accel_n`). Defaults [5, 5, 5], [1.5, 1.5, 2], [0, 0, 0]: 0.78 Hz crossover, 70° phase margin |
+| `pos.vel_d_lpf_hz` | f32 | First-order low-pass on `accel_n` for the D-term. Default 5 |
+| `pos.vel_i_limit` | [f32;3] | Velocity integrator clamp, m/s². Default [4, 4, 4] |
+| `pos.vel_aw` | f32 | Anti-windup on (1) / off (0, tests only). Default 1 |
+| `pos.vel_max_xy`, `pos.vel_max_up`, `pos.vel_max_down` | f32 | Speed limits, m/s: horizontal norm, climb, descent. Default 5, 3, 1.5 |
+| `pos.acc_max_xy` | f32 | Horizontal acceleration limit (norm), m/s². Default 5 |
+| `pos.tilt_max` | f32 | Thrust-axis tilt limit, rad. Default 35° |
+| `pos.hover_thrust` | f32 | Normalized collective that hovers (ICD-003). Default 0.154 (7" placeholders) |
+| `pos.thrust_min`, `pos.thrust_max` | f32 | Collective limits. Default 0.05, 0.5 |
+| `pos.thrust_proj` | f32 | Scale the collective by the cosine between the commanded and current thrust axis (1) or not (0). Default 0 |
 | `filt.gyro_lpf_hz` | f32 | |
 | `filt.notch_*` | | Static or RPM-tracking notch settings |
 
