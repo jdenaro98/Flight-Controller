@@ -5,7 +5,7 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
     %   vectors to models/test-vectors/att_ctrl/. Tests 8 to 11 fly the 7"
     %   quad placeholders (plant_params('7in'), propulsion_params('quad_x_7in'))
     %   in build_att_ctrl_harness.m: plant + sensors + fsw_estimator +
-    %   fsw_attitude_ctrl + fsw_rate_ctrl + a TEST-ONLY mixer, starting in
+    %   fsw_attitude_ctrl + fsw_rate_ctrl + fsw_allocation, starting in
     %   hover 50 m up, with truth VehicleState into the controllers (M2: the
     %   switch at the ICD-002 boundary). Test 13 flies the large step on
     %   fsw_estimator instead and checks the estimate stays with truth.
@@ -48,7 +48,9 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             att_ctrl_buses(att);
             assignin('base', 'att', att);
             load_system(fullfile(tc.FswDir, 'fsw_estimator.slx'));
+            alloc_buses(alloc_params());
             load_system(fullfile(tc.FswDir, 'fsw_rate_ctrl.slx'));
+            load_system(fullfile(tc.FswDir, 'fsw_allocation.slx'));
             load_system(fullfile(tc.FswDir, 'fsw_attitude_ctrl.slx'));
             tc.Metrics = containers.Map();
             tc.Runs = containers.Map();
@@ -628,7 +630,8 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             in = in.setVariable('rate', rate);
             in = in.setVariable('rate_x0', rate_ctrl_state_init(rate));
             in = in.setVariable('att', att_ctrl_params());
-            in = in.setVariable('mix', v.mix);
+            in = in.setVariable('alloc', v.alloc);
+            in = in.setVariable('alloc_x0', alloc_state_init(v.alloc));
             in = in.setVariable('act_delay_steps', 1);
             in = in.setVariable('use_truth', useTruth);
             in = in.setExternalInput(ds);
@@ -652,8 +655,8 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
         end
 
         function v = vehicle(tc)
-            % 7" quad placeholders hovering 50 m up, and the TEST-ONLY mixer
-            % that matches them (same as test_fsw_rate_ctrl).
+            % 7" quad placeholders hovering 50 m up, and the allocation
+            % parameters that match them (same as test_fsw_rate_ctrl).
             veh = plant_params('7in');
             pp = propulsion_params('quad_x_7in');
             envp = environment_params();
@@ -664,20 +667,7 @@ classdef test_fsw_attitude_ctrl < matlab.unittest.TestCase
             t_max = kt*pp.prop.omega_max^2;
             v.hover_tn = veh.mass*tc.G0/(n*t_max);
             pp.sim.omega0(1:n) = pp.prop.omega_max*sqrt(v.hover_tn);
-            Bm = zeros(3, n);
-            for i = 1:n
-                e = zeros(8, 1);
-                e(i) = 1;
-                [~, mi] = motor_wrench(e, pp.prop.kq/pp.prop.kt*e, pp.frame.motor_pos_b, ...
-                    pp.frame.motor_axis_b, pp.frame.motor_dir, n);
-                Bm(:, i) = mi;
-            end
-            tauMaxPerT = 0.5*sum(abs(Bm), 2);
-            Bn = [ones(1, n)/n; Bm./tauMaxPerT];
-            M = zeros(8, 4);
-            M(1:n, :) = pinv(Bn);
-            v.mix = struct('M', M, 'active', [true(n, 1); false(8 - n, 1)], ...
-                'tn_min', pp.prop.idle^2, 'idle', pp.prop.idle, 'report_sat', true);
+            v.alloc = alloc_params(pp);
             v.veh = veh;
             v.pp = pp;
             v.envp = envp;

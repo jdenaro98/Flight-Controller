@@ -5,7 +5,7 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
     %   vectors to models/test-vectors/rate_ctrl/. Tests 9 to 13 fly the 7"
     %   quad placeholders (plant_params('7in'), propulsion_params('quad_x_7in'))
     %   in build_rate_ctrl_harness.m: plant + sensors + fsw_estimator +
-    %   fsw_rate_ctrl + a TEST-ONLY mixer, starting in hover 50 m up. Test 14
+    %   fsw_rate_ctrl + fsw_allocation, starting in hover 50 m up. Test 14
     %   is the code generation check. Key numbers go to
     %   results/fsw_rate_ctrl_test_metrics.mat.
     %
@@ -39,7 +39,9 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
             rate_ctrl_buses(rate);
             assignin('base', 'rate', rate);
             load_system(fullfile(tc.FswDir, 'fsw_estimator.slx'));
+            alloc_buses(alloc_params());
             load_system(fullfile(tc.FswDir, 'fsw_rate_ctrl.slx'));
+            load_system(fullfile(tc.FswDir, 'fsw_allocation.slx'));
             tc.Metrics = containers.Map();
             tc.Runs = containers.Map();
             tc.HarnessDir = tc.applyFixture( ...
@@ -596,9 +598,9 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
             in = in.setVariable('est_x0', estimator_state_init(est));
             in = in.setVariable('rate', rate);
             in = in.setVariable('rate_x0', rate_ctrl_state_init(rate));
-            mix = v.mix;
-            mix.report_sat = reportSat;
-            in = in.setVariable('mix', mix);
+            in = in.setVariable('alloc', v.alloc);
+            in = in.setVariable('alloc_x0', alloc_state_init(v.alloc));
+            in = in.setVariable('report_sat', double(reportSat));
             in = in.setVariable('act_delay_steps', 1);
             in = in.setExternalInput(ds);
             in = in.setModelParameter('StopTime', num2str(T, 17));
@@ -622,7 +624,7 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
 
         function v = vehicle(tc)
             % 7" quad placeholders, hovering 50 m up with the motors at
-            % hover speed, and the TEST-ONLY mixer that matches them.
+            % hover speed, and the allocation parameters that match them.
             veh = plant_params('7in');
             pp = propulsion_params('quad_x_7in');
             envp = environment_params();
@@ -633,7 +635,7 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
             t_max = kt*pp.prop.omega_max^2;
             v.hover_tn = veh.mass*tc.G0/(n*t_max);
             pp.sim.omega0(1:n) = pp.prop.omega_max*sqrt(v.hover_tn);
-            % Normalized effectiveness: rows [mean thrust_norm; torque_n(3)].
+            % Moment per newton of each motor: tau_max per axis (ICD-003).
             Bm = zeros(3, n);
             for i = 1:n
                 e = zeros(8, 1);
@@ -643,11 +645,7 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
                 Bm(:, i) = mi;                           % N*m per N of thrust
             end
             tauMaxPerT = 0.5*sum(abs(Bm), 2);           % tau_max/T_max per axis
-            Bn = [ones(1, n)/n; Bm./tauMaxPerT];
-            M = zeros(8, 4);
-            M(1:n, :) = pinv(Bn);
-            v.mix = struct('M', M, 'active', [true(n, 1); false(8 - n, 1)], ...
-                'tn_min', pp.prop.idle^2, 'idle', pp.prop.idle, 'report_sat', true);
+            v.alloc = alloc_params(pp);
             v.tau_max = tauMaxPerT*t_max;               % N*m, normalized torque 1
             v.K = v.tau_max./diag(veh.inertia);          % rad/s^2 per unit torque
             v.veh = veh;
@@ -687,11 +685,17 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
         end
 
         function p = windupProfile(~, t, hover)
-            % ICD-003: full-stick roll (15 rad/s) at full throttle for 1 s
-            % from 0.5 s, then release (setpoint 0, still full throttle).
+            % ICD-003: full-stick roll (15 rad/s) for 1 s from 0.5 s with
+            % allocation saturating roll, then release (setpoint 0). Throttle
+            % 0.08 (below the 0.155 hover, airmode off) during the stick, so
+            % only about 0.15 of roll torque fits above idle; hover throttle
+            % again at the release. (At full throttle fsw_allocation gives up
+            % collective instead of roll, so roll never saturates there; the
+            % test-only mixer it replaced clipped, which is what this test
+            % used to rely on.)
             p = zeros(numel(t), 9);
             p(:, 4) = hover;
-            p(t >= 0.4, 4) = 1;
+            p(t >= 0.4 & t < 1.5, 4) = 0.08;
             p(:, 5) = 1;
             p(:, 6) = 1;
             p(t >= 0.5 & t < 1.5, 1) = 15;
@@ -718,7 +722,7 @@ classdef test_fsw_rate_ctrl < matlab.unittest.TestCase
         end
 
         function lr = loopResponse(tc, r, a)
-            % Break the loop at the controller output: the mixer sees
+            % Break the loop at the controller output: allocation sees
             % u_p = u_c + inj, and u_c = -L*u_p at each injected frequency.
             [f, ~] = tc.sweepFreqs();
             k = r.t >= 1 & r.t < 5 - 1e-9;                % 4 s = whole periods of every f

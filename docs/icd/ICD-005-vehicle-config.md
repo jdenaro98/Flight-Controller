@@ -35,7 +35,9 @@ Motor indices (ICD-004 `motor[i]`, `frame.*[i]`) follow PX4's mixer geometry so 
 | `QUAD_X` | front-right CCW | rear-left CCW | front-left CW | rear-right CW | | |
 | `HEX_X` | right (90°) CW | left (−90°) CCW | front-left (−30°) CW | rear-right (150°) CCW | front-right (30°) CCW | rear-left (−150°) CW |
 
-The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `'hex_x'`).
+The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `'hex_x'`, `'quad_x_7in'`).
+
+Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`, `prop.kq`/`prop.kt`, `prop.idle` and `prop.thrust_expo`, and builds its effectiveness matrix and mixer from them at boot and on a parameter change (`models/fsw/alloc_params.m` → `alloc_init.m`, ICD-003). Changing the frame means changing these parameters. No mixer table is entered by hand.
 
 ## PROPULSION (motor + prop + battery)
 | Param | Type | Unit | Example | Notes |
@@ -44,7 +46,7 @@ The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `
 | `prop.kq` | f32 | N·m/(rad/s)² | | Torque coefficient at sea-level density; scaled the same way |
 | `prop.omega_max` | f32 | rad/s | | At full command and nominal voltage |
 | `prop.tau_motor` | f32 | s | 0.02-0.04 | First-order motor time constant; autotune identifies it |
-| `prop.thrust_expo` | f32 | | 0.0-1.0 | Thrust curve linearization (PX4-style) |
+| `prop.thrust_expo` | f32 | | 0.0-1.0 | Thrust curve linearization (PX4-style): allocation's model of the curve, thrust_norm = (1-e)·u_esc + e·u_esc² (ICD-004). 1 matches the 7" placeholders' plant (`plant_thrust_curve` = 1). Default 1 (`models/fsw/alloc_params.m`) |
 | `prop.plant_thrust_curve` | f64 | | 1.0 | Sim only: the plant's true thrust curve, `thrust_norm = (1-e)·u + e·u²`, `ω_ss = omega_max·sqrt(thrust_norm)`. Kept separate from `thrust_expo` so the FSW's linearization can be tested against a mismatched plant |
 | `prop.idle` | f32 | normalized | 0.05 | Minimum armed output |
 | `batt.cells` | u8 | | 4 | |

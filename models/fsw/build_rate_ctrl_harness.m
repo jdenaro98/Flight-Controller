@@ -7,21 +7,23 @@ function h = build_rate_ctrl_harness(folder)
 %   plant_propulsion -> plant_6dof -> plant_environment (inlined subsystems,
 %   ICD-006 wiring rule) -> sensor_models (inlined, IMU anti-alias filter
 %   on) -> rate transitions to 1 kHz -> fsw_estimator -> fsw_rate_ctrl
-%   (Model blocks, the FSW) -> TEST-ONLY mixer (test_mixer_step.m, stands
-%   in for fsw_allocation) -> actuator delay -> plant. The mixer's
-%   AllocationStatus goes back to the controller through a Unit Delay
-%   (previous step, ICD-003).
+%   -> fsw_allocation (Model blocks, the FSW) -> actuator delay -> plant.
+%   The AllocationStatus goes back to the controller through a Unit Delay
+%   (previous step, ICD-003) and a TEST-ONLY gate (report_sat = 0 hides
+%   saturation from the controller: anti-windup off).
 %
 %   External input: pilot (9, 1 kHz) = [rate_sp_b(3) rad/s; thrust 0..1;
 %   armed; flags (FlightMode.flags as a number); inj(3)], inj being a
-%   normalized torque added after the controller (loop measurement).
+%   normalized torque added between the controller and allocation by a
+%   TEST-ONLY block (loop measurement).
 %   Actuator delay: act_delay_steps x 0.25 ms (compute + DShot on the
 %   target, ICD-001 says nothing about it; 1 step by default in the tests).
 %   Outputs (all logged at 1 kHz): rate_sp, vehicle_state, truth
-%   (PlantTruth), demand (TorqueThrustDemand), status (RateCtrlStatus),
-%   alloc_status, actuator_cmd.
-%   Variables it needs: veh, pp, envp, sp, est, est_x0, rate, rate_x0, mix,
-%   act_delay_steps.
+%   (PlantTruth), demand (TorqueThrustDemand, before the injection), status
+%   (RateCtrlStatus), alloc_status (as allocation reported it), alloc_log
+%   (AllocLog), actuator_cmd.
+%   Variables it needs: veh, pp, envp, sp, est, est_x0, rate, rate_x0,
+%   alloc, alloc_x0, report_sat, act_delay_steps.
 h = 'harness_rate_ctrl';
 if bdIsLoaded(h)
     close_system(h, 0);
@@ -53,7 +55,7 @@ add_block('simulink/Sources/Digital Clock', [h '/clk'], 'Position', [1300 320 13
 
 % TEST-ONLY pilot: the external vector -> ICD-003 messages
 fcn(h, 'TEST_ONLY_pilot', [1400 310 1550 420], {
-    'function [rate_sp, mode, inj, armed] = TEST_ONLY_pilot(t, p)'
+    'function [rate_sp, mode, inj] = TEST_ONLY_pilot(t, p)'
     '% TEST-ONLY: scripted pilot. p = [rate_sp(3); thrust; armed; flags; inj(3)].'
     't_us = uint64(round(t*1e6));'
     'rate_sp.t_us = t_us;'
@@ -84,13 +86,22 @@ add_block('simulink/Ports & Subsystems/Model', [h '/fsw_rate_ctrl'], ...
 add_block('simulink/Discrete/Unit Delay', [h '/alloc_prev'], ...
     'Position', [1700 400 1740 440], 'InitialCondition', '0', 'SampleTime', '1e-3');
 
-% TEST-ONLY mixer, then the actuator delay at the ICD-004 boundary
-fcn(h, 'TEST_ONLY_mixer', [1900 60 2050 200], {
-    'function [cmd, alloc] = TEST_ONLY_mixer(demand, inj, armed, mix)'
-    '% TEST-ONLY stand-in for fsw_allocation (test_mixer_step.m). NOT FSW.'
-    '[cmd, alloc] = test_mixer_step(demand, inj, armed, mix);'
-    }, struct('demand', 'Bus: TorqueThrustDemand', 'cmd', 'Bus: ActuatorCommand', ...
-              'alloc', 'Bus: AllocationStatus'), {'mix'});
+% TEST-ONLY torque injection, allocation, then the actuator delay at the
+% ICD-004 boundary
+fcn(h, 'TEST_ONLY_inject', [1850 60 1870 110], {
+    'function out = TEST_ONLY_inject(demand, inj)'
+    '% TEST-ONLY: adds a normalized torque between the controller and allocation.'
+    'out = demand;'
+    'out.torque_b = demand.torque_b + single(inj);'
+    }, struct('demand', 'Bus: TorqueThrustDemand', 'out', 'Bus: TorqueThrustDemand'), {});
+add_block('simulink/Ports & Subsystems/Model', [h '/fsw_allocation'], ...
+    'ModelName', 'fsw_allocation', 'Position', [1900 60 2050 200]);
+fcn(h, 'TEST_ONLY_sat_gate', [1800 400 1820 440], {
+    'function out = TEST_ONLY_sat_gate(status, report_sat)'
+    '% TEST-ONLY: report_sat = 0 hides saturation from the rate controller.'
+    'out = status;'
+    'out.saturated = status.saturated & report_sat > 0.5;'
+    }, struct('status', 'Bus: AllocationStatus', 'out', 'Bus: AllocationStatus'), {'report_sat'});
 add_block('simulink/Signal Attributes/Rate Transition', [h '/rt_act'], ...
     'Position', [2150 60 2180 90], 'OutPortSampleTime', '0.25e-3', ...
     'Integrity', 'on', 'Deterministic', 'off');
@@ -102,7 +113,7 @@ add_block('simulink/Discrete/Delay', [h '/act_delay'], ...
 outs = {'rate_sp', 'RateSetpoint'; 'vehicle_state', 'VehicleState'
         'truth', 'PlantTruth'; 'demand', 'TorqueThrustDemand'
         'status', 'RateCtrlStatus'; 'alloc_status', 'AllocationStatus'
-        'actuator_cmd', 'ActuatorCommand'};
+        'actuator_cmd', 'ActuatorCommand'; 'alloc_log', 'AllocLog'};
 for k = 1:size(outs, 1)
     add_block('simulink/Sinks/Out1', [h '/' outs{k, 1}], ...
         'Position', [2400 140 + 50*k 2430 154 + 50*k], ...
@@ -142,18 +153,21 @@ w = {'act_delay/1', 'propulsion/1', 'actuator_cmd'
      'fsw_estimator/1', 'fsw_rate_ctrl/2', 'vehicle_state'
      'TEST_ONLY_pilot/2', 'fsw_rate_ctrl/3', 'flight_mode'
      'alloc_prev/1', 'fsw_rate_ctrl/4', 'alloc_status_prev'
-     'fsw_rate_ctrl/1', 'TEST_ONLY_mixer/1', 'demand'
-     'TEST_ONLY_pilot/3', 'TEST_ONLY_mixer/2', 'inj'
-     'TEST_ONLY_pilot/4', 'TEST_ONLY_mixer/3', 'armed'
-     'TEST_ONLY_mixer/1', 'rt_act/1', 'actuator_cmd'
+     'fsw_rate_ctrl/1', 'TEST_ONLY_inject/1', 'demand'
+     'TEST_ONLY_pilot/3', 'TEST_ONLY_inject/2', 'inj'
+     'TEST_ONLY_inject/1', 'fsw_allocation/1', 'demand_inj'
+     'TEST_ONLY_pilot/2', 'fsw_allocation/2', 'flight_mode'
+     'fsw_allocation/1', 'rt_act/1', 'actuator_cmd'
      'rt_act/1', 'act_delay/1', 'actuator_cmd_fast'
-     'TEST_ONLY_mixer/2', 'alloc_prev/1', 'alloc_status'
+     'fsw_allocation/2', 'TEST_ONLY_sat_gate/1', 'alloc_status'
+     'TEST_ONLY_sat_gate/1', 'alloc_prev/1', 'alloc_status_fb'
      'TEST_ONLY_pilot/1', 'rate_sp/1', 'rate_sp'
      'fsw_estimator/1', 'vehicle_state/1', 'vehicle_state'
      'fsw_rate_ctrl/1', 'demand/1', 'demand'
      'fsw_rate_ctrl/2', 'status/1', 'status'
-     'TEST_ONLY_mixer/2', 'alloc_status/1', 'alloc_status'
-     'TEST_ONLY_mixer/1', 'actuator_cmd/1', 'actuator_cmd'};
+     'fsw_allocation/2', 'alloc_status/1', 'alloc_status'
+     'fsw_allocation/1', 'actuator_cmd/1', 'actuator_cmd'
+     'fsw_allocation/3', 'alloc_log/1', 'alloc_log'};
 for k = 1:size(w, 1)
     l = add_line(h, w{k, 1}, w{k, 2}, 'autorouting', 'smart');
     set_param(l, 'Name', w{k, 3});
