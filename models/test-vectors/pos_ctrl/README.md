@@ -7,7 +7,7 @@ Written by `test_fsw_pos_ctrl` test 7 (`models/fsw/run_fsw_pos_ctrl_tests.m`). R
 ## Run
 | Run | What happens | Length |
 |-----|--------------|--------|
-| `random` | Wandering state (position about ±1 m around [0, 0, −10], velocity ±0.5 m/s, acceleration ±2 m/s², roll/pitch up to 0.3 rad, heading free), setpoint steps every 1 s with about 25% of the position axes NaN and some velocity feed-forwards NaN, an acceleration feed-forward at 0.2-0.4 Hz (NaN 4-6 s, and 20/20/−30 m/s² at 9-10 s to hit the tilt and thrust limits), heading setpoints with NaN (hold) stretches at 2-5 s and 12-15 s, yaw rate 0.5 rad/s at 0.25 Hz. Disarmed 3.0 to 3.5 s, velocity control off (flags = 3) 5.5 to 6.0 s, position control off (flags = 7) 6.5 to 7.0 s, integrators frozen (flags = 31) 10 to 11 s; `pos_valid` false 13-14 s, `vel_valid` false 13.5-14.5 s, `alt_valid` false 16-16.5 s. Three rejected steps: pos and vel both NaN on E at 7.00 s, an Inf in `vel_n` at 8.00 s, a NaN in `VehicleState.pos_n` at 11.00 s | 20 s (1001 steps) |
+| `random` | Wandering state (position about ±1 m around [0, 0, −10], velocity ±0.5 m/s, acceleration ±2 m/s², roll/pitch up to 0.3 rad, heading free), setpoint steps every 1 s with about 25% of the position axes NaN and some velocity feed-forwards NaN, an acceleration feed-forward at 0.2-0.4 Hz (NaN 4-6 s, and 20/20/−30 m/s² at 9-10 s to hit the tilt and thrust limits), heading setpoints with NaN (hold) stretches at 2-5 s and 12-15 s, yaw rate 0.5 rad/s at 0.25 Hz. Disarmed 3.0 to 3.5 s, velocity control off (flags = 3) 5.5 to 6.0 s, position control off (flags = 7) 6.5 to 7.0 s, integrators frozen (flags = 31) 10 to 11 s; `pos_valid` false 13-14 s, `vel_valid` false 13.5-14.5 s, `alt_valid` false 16-16.5 s. Mode logic's `hover_thrust` NaN (parameter) except 0.17 at 15-18 s and 0.9 (out of range, parameter used) at 18-19 s (added 2026-10-30). Three rejected steps: pos and vel both NaN on E at 7.00 s, an Inf in `vel_n` at 8.00 s, a NaN in `VehicleState.pos_n` at 11.00 s | 20 s (1001 steps) |
 
 The inputs are not a flight: they are chosen to drive every branch of the step (gating, the setpoint and validity rules, the non-finite guard, the heading hold, the limits and the anti-windup freeze). About half the steps hit an acceleration limit.
 
@@ -27,7 +27,7 @@ Column names are the bus field names. Vector fields are split as `<field>_0`, `<
 
 | Stream | Columns |
 |--------|---------|
-| pos_sp | `t_us, pos_n_0..2, vel_n_0..2, accel_n_0..2, yaw_rad, yaw_rate` |
+| pos_sp | `t_us, pos_n_0..2, vel_n_0..2, accel_n_0..2, yaw_rad, yaw_rate, hover_thrust` |
 | vehicle_state | `t_us, q_nb_0..3, pos_n_0..2, vel_n_0..2, accel_n_0..2, pos_valid, vel_valid, alt_valid` |
 | flight_mode | `t_us, mode, armed, flags, failsafe_reason` |
 | att_sp | `t_us, q_nb_sp_0..3, yaw_rate_ff, thrust` |

@@ -11,9 +11,9 @@ RateSetpoint --> fsw_rate_ctrl --> TorqueThrustDemand --> fsw_allocation
 fsw_allocation --> AllocationStatus --> fsw_rate_ctrl (next step, anti-windup)
 ```
 
-Each mode decides which level it injects at: acro writes `RateSetpoint` directly, angle writes `AttitudeSetpoint`, position hold writes `PositionSetpoint`. Lower controllers don't know which mode is active, except via `FlightMode.flags`.
+Each mode decides which level it injects at: acro writes `RateSetpoint` directly, angle writes `AttitudeSetpoint`, position hold writes `PositionSetpoint`. Lower controllers don't know which mode is active, except via `FlightMode.flags`. The scheduler routes by the flags: the attitude controller takes `fsw_pos_ctrl`'s `AttitudeSetpoint` while bit2 is set and mode logic's otherwise, the rate controller takes the attitude controller's `RateSetpoint` while bit1 is set and mode logic's otherwise (`models/fsw/build_mode_logic_harness.m`, blocks `route_att_sp` and `route_rate_sp`).
 
-## FlightMode (50 Hz, and on change)
+## FlightMode (500 Hz, from `fsw_mode_logic`)
 | Field | Type | Notes |
 |-------|------|-------|
 | `t_us` | u64 | |
@@ -21,6 +21,8 @@ Each mode decides which level it injects at: acro writes `RateSetpoint` directly
 | `armed` | bool | |
 | `flags` | u16 bitfield | bit0 rate_ctrl_enabled, bit1 att_ctrl_enabled, bit2 vel_ctrl_enabled, bit3 pos_ctrl_enabled, bit4 integrators_frozen (on ground), bit5 airmode |
 | `failsafe_reason` | u8 enum | 0 none, 1 rc_loss, 2 low_batt, 3 estimator, 4 geofence, 5 sensor |
+
+As `fsw_mode_logic` sets them: `mode` is the mode actually flying (the requested one after degradation or a failsafe; the request is in `ModeLogicStatus`). Flags: ACRO 1, ANGLE 3, ALT_HOLD/POS_HOLD/RTL/LAND/FAILSAFE 15, disarmed 0; plus bit4 while armed and landed, bit5 while armed and airborne (`ml.airmode` = 1). Never both. `failsafe_reason` 3 means the requested mode was degraded for lack of a valid estimate; reason 5 is not used yet.
 
 ## PositionSetpoint (50 Hz)
 | Field | Type | Unit | Frame | Notes |
@@ -31,6 +33,7 @@ Each mode decides which level it injects at: acro writes `RateSetpoint` directly
 | `accel_n` | [f32;3] | m/s² | N | Feed-forward |
 | `yaw_rad` | f32 | rad | | NaN = hold/use `yaw_rate` |
 | `yaw_rate` | f32 | rad/s | | Heading rate about N down: feed-forward, and integrated into the held heading while `yaw_rad` is NaN |
+| `hover_thrust` | f32 | normalized | | Collective that hovers: mode logic's estimate. NaN, or outside `pos.thrust_min`..`thrust_max`, = use the `pos.hover_thrust` parameter (added 2026-10-30) |
 
 NaN means "not given" in every field, Inf is always an error. Per axis, a NaN `pos_n` makes `vel_n` the velocity setpoint; with both NaN on an axis the setpoint is rejected (see the position controller below). Bus `PositionSetpoint` in `models/common/define_buses.m`.
 
@@ -99,7 +102,7 @@ Answers the `ControllerStatus` open item for the rate loop: `t_us`; `p`, `i`, `d
 3. a_sp = `vel_kp`·(v_sp − v) + I + `accel_n` (NaN = 0) − `vel_kd`·LPF(`VehicleState.accel_n`). D is on the measured acceleration (no kick on a setpoint step); its default gain is 0.
 4. Specific force f = a_sp − [0, 0, g]. Limits, vertical first: horizontal |a_sp| ≤ `acc_max_xy`; −f_d within g·`thrust_min`/`hover_thrust` .. g·`thrust_max`/`hover_thrust`; then the horizontal part shrinks until the tilt is ≤ `tilt_max` and |f| fits under the thrust maximum.
 5. Thrust axis z_B = −f/|f|. Heading: x_B = y_c × z_B with y_c = [−sin ψ, cos ψ, 0], so the setpoint's ZYX yaw (the heading `VehicleState` reports) is exactly ψ. ψ = `yaw_rad`, or, while that is NaN, the heading latched on the first NaN step and integrated with `yaw_rate`. `yaw_rate_ff` = `yaw_rate` (frame N down, as `AttitudeSetpoint` wants).
-6. `thrust` = `hover_thrust`·|f|/g, clamped to `thrust_min`..`thrust_max`. With `pos.thrust_proj` = 1 it is also scaled by the cosine between the commanded and the current thrust axis (off by default: the attitude loop is 4x faster, and the 2 m step loses only 7 cm of height without it).
+6. `thrust` = h·|f|/g, with h the setpoint's `hover_thrust` when usable, else `pos.hover_thrust` (the same h scales the collective limits in step 4), clamped to `thrust_min`..`thrust_max`. With `pos.thrust_proj` = 1 it is also scaled by the cosine between the commanded and the current thrust axis (off by default: the attitude loop is 4x faster, and the 2 m step loses only 7 cm of height without it).
 
 Integrator: I sums `vel_ki`·e·dt, clamped to ±`vel_i_limit`. An axis freezes while step 4 cut it and the velocity error has the same sign as the cut (it would push further in), so it is free to unwind; all axes freeze while `flags` bit4 is set; a horizontal axis also freezes without `vel_valid`.
 
@@ -145,7 +148,41 @@ u = kp·e + I − kd·LPF(d`rate_b`/dt) + kff·LPF(d`rate_b_sp`/dt), `torque_b` 
 
 - Disarmed: zero commands, `armed` false, state reset, nothing flagged.
 - A non-finite demand repeats the previous step's commands, flags all four axes saturated (which freezes the rate integrators) and is counted in `nonfinite_count`. A thrust outside 0..1 is clamped, and a torque of any size is scaled.
-- Airmode belongs to mode logic: set bit5 once the vehicle is airborne (throttle raised or takeoff detected), never on the ground.
+- Airmode belongs to mode logic: bit5 is set only while its land detector says airborne (see Mode logic below).
+
+## Mode logic (`fsw_mode_logic`, `models/fsw/mode_logic_step.m`)
+500 Hz. ICD-001 `RcInput` and `BatteryStatus`, ICD-002 `VehicleState` and the previous step's `TorqueThrustDemand` in; `FlightMode`, `PositionSetpoint`, `AttitudeSetpoint` (ANGLE), `RateSetpoint` (ACRO) and `ModeLogicStatus` out. Rust counterpart `modes`. A plain step function with a switch on the active mode, not Stateflow, so it ports line by line. Parameters `ml` (`mode_logic_params.m`, ICD-005).
+
+**Pilot input.** RC is good while `valid`, not `failsafe` and the mapped channels are finite. Roll, pitch, yaw and throttle go through two first-order low-passes at `rc_smooth_hz` (25 Hz, 10-90% in 28 ms), so a 50 Hz packet staircase doesn't reach the rate controller's feed-forward as steps; arming and the auto-disarm read the raw throttle. A bad RC holds the last sticks and switches; after `fs_rc_timeout_s` (0.5 s) it is an RC loss. The mode switch picks one of three `mode_slots` (default ANGLE, ALT_HOLD, POS_HOLD; ACRO, LAND and AUTOTUNE may be slotted), the RTL switch overrides it.
+
+**Arming** on the arm switch's rising edge, only if every check passes (`ModeLogicStatus.arm_checks`, bit set = failing): 1 RC not good, 2 throttle above `arm_thr_max`, 4 attitude not valid, 8 tilt above `arm_tilt_max` (or no usable state), 16 filtered cell voltage below `batt_v_low`, 32 the requested mode can't be armed in (RTL, LAND, or its estimate requirement isn't met), 64 the switch hasn't been low since boot or the last disarm. Armed means landed, in the requested mode.
+
+**Disarming**: the arm switch low (with good RC) at any time; an RC loss while landed; landed with the throttle low (or in RTL/LAND/FAILSAFE) for `disarm_land_s` (2 s) after a flight, or for `disarm_preflight_s` (10 s) if it never took off.
+
+**Active mode.** The requested mode, degraded to what the estimate supports: POS_HOLD needs `pos_valid`, `vel_valid`, `alt_valid` and `att_valid`, else ALT_HOLD, else ANGLE; ALT_HOLD needs `alt_valid`; RTL needs position (else ALT_HOLD/ANGLE, the pilot keeps the sticks). A degraded mode reports reason 3 and returns to the request when the estimate does. A failsafe overrides it until the pilot moves the mode switch with good RC:
+- RC loss: RTL with position, else FAILSAFE (descend at `land_speed`, zero velocity or level, no position hold). Reason 1, which also overrides a running battery or fence action.
+- Battery (filtered cell voltage, `batt_tau_s` 1 s, below a threshold for `batt_time_s` 2 s): `batt_v_low` → RTL (only with position, else just flagged), `batt_v_crit` → LAND. Each once per flight, so a pilot override sticks until the next threshold. Reason 2.
+- Geofence: outside `fence_radius` from home or above `fence_alt` → RTL. Reason 4.
+- An RTL failsafe that loses position becomes FAILSAFE. LAND and FAILSAFE outrank RTL.
+- RTL: climb to `rtl_alt` above home if lower (holding position), return at that height (`fsw_pos_ctrl` limits the speed), hover `rtl_settle_s` over home, then LAND. Within `rtl_direct_radius` of home it lands at once. Once it has handed over to LAND it stays LAND even if the estimate drops out (an IMU clip on touchdown). Never an RTL take-off: RTL while landed is LAND.
+
+**Setpoints.**
+- ACRO: `rate_b_sp` = `acro_rate_max`·((1 − e)·x + e·x³) per axis after the deadband, stick forward = nose down. Collective from the throttle curve: 0 → 0, 0.5 → `ml.hover_thrust`, 1 → `thr_max`.
+- ANGLE: the roll/pitch stick vector (length ≤ 1, so a diagonal isn't steeper) times `angle_max` is a tilt about the heading frame's axes; heading held at a setpoint integrated from the yaw stick and kept within `yaw_err_max` of the actual heading; `yaw_rate_ff` = the yaw stick rate. Same collective curve.
+- ALT_HOLD and POS_HOLD, vertical: throttle within 0.5 ± `thr_deadband` brakes to below `hold_latch_vel`, then holds the height reached; outside it, a climb or descent rate up to `vel_max_up`/`vel_max_down`. While landed the throttle must be above the band to climb; otherwise it asks for full descent rate, which keeps the collective at `thrust_min`. Yaw: rate setpoint, heading held by `fsw_pos_ctrl`.
+- ALT_HOLD, horizontal: the stick vector is an acceleration feed-forward of g·tan(|stick|·`alt_tilt_max`) in the heading frame, with the velocity setpoint set to the measured velocity, so the velocity loop adds nothing (centred sticks coast, like ANGLE). Above `pos.vel_max_xy` that velocity is clamped and the loop brakes.
+- POS_HOLD, horizontal: the stick vector times `vel_max_xy` is a velocity in the heading frame; centred, it brakes then holds the position reached.
+- LAND: descend at `land_speed`, holding the entry position while position is valid. FAILSAFE: the same with zero horizontal velocity.
+
+**Land detector** (replaces the estimator's `on_ground` placeholder). Takeoff: climbed `takeoff_climb_m` above the landed height or faster than `takeoff_vz`, or (ACRO/ANGLE) a collective above `takeoff_thr_frac`·`ml.hover_thrust`, so airmode comes on as the pilot spools up. Landing: |v_d| < `land_vz_max`, horizontal speed < `land_vxy_max` and rates < `land_rate_max` for `land_time_s` (1 s), plus in ACRO/ANGLE a collective below `land_thr_frac`·`ml.hover_thrust`, and in the other modes a commanded descent above 0.1 m/s that isn't happening (v_d < 0.3 × the commanded rate). Landed sets bit4 (all integrators frozen) and clears bit5 (airmode).
+
+**Hover-thrust estimate** (closes the open item below). While airborne for `hte_airborne_s`, with |accel_n(3)| < `hte_acc_max` and tilt < `hte_tilt_max`: h_meas = T·cos(tilt)·g/(g − a_d), with T the previous step's `TorqueThrustDemand.thrust`, low-passed with `hte_tau_s` (2 s) and clamped to `hte_min`..`hte_max`. Sent in `PositionSetpoint.hover_thrust` (NaN with `hte_enable` 0). It starts at `ml.hover_thrust` and is kept across flights. The manual throttle curve keeps the parameter, so the stick feel doesn't drift.
+
+- A non-finite or degenerate `VehicleState` is treated as no estimate (last good heading kept), a non-finite channel as bad RC, a non-finite voltage as no battery reading, a non-finite thrust as no estimator update; each step with one is counted in `nonfinite_count`.
+- Timers compare against limit − dt/2, so single and double precision agree to the step.
+
+## ModeLogicStatus (500 Hz, telemetry and logging)
+`t_us`; `mode_requested` u8; `rc_ok`, `rc_lost`; `arm_checks` u16 (bits above, 0 = ready to arm); `landed`; `batt_v_cell` f32 (filtered, V/cell); `batt_low`, `batt_crit`; `hover_thrust` f32 (estimate); `xy_hold`, `z_hold` (position/height latched); `rtl_phase` u8 (0 climb, 1 return, 2 settle, 3 handed to LAND); `sticks` [f32;4] (smoothed roll, pitch, yaw, throttle); `nonfinite_count` u32. Bus `ModeLogicStatus` in `models/fsw/mode_logic_buses.m`.
 
 ## Requirements (to verify in M2)
 - Rate loop: bandwidth ≥ 15 Hz roll/pitch on the reference quad, phase margin ≥ 45°, gain margin ≥ 6 dB, with the modelled delay. The reference quad is now the 7" (it was written for a 5"); the 7" placeholders meet it in sim (2026-10-28, `fsw_rate_ctrl` test 10, 1.7 ms modelled delay): roll/pitch crossover 15.1 Hz, closed-loop bandwidth 24.6 Hz, phase margin 70°, gain margin 16.4 dB; yaw crossover 2.3 Hz, phase margin 54°, gain margin 27 dB. Revisit once the real frame's numbers are in.
@@ -163,10 +200,24 @@ u = kp·e + I − kd·LPF(d`rate_b`/dt) + kff·LPF(d`rate_b_sp`/dt), `torque_b` 
   - Hex-X 7" with the quad's rate gains (test 11), only the parameters changed: 0.1 rad/s roll/pitch steps rise in 10 ms with 4% / 9% overshoot, yaw rises in 61 ms with 27% overshoot. Delivered collective within 1e-8 of the demand.
   - The Simulink model matches `alloc_step.m` exactly on 10 s of random inputs; single vs double 1.5e-6 (test 8). GRT code generation gives 554 lines with no doubles (test 12).
 
+- Mode logic (`fsw_mode_logic` tests, 7" placeholders, from the ground, truth state unless noted, 2026-10-30):
+  - Arming is refused for each failing check, and needs the switch's rising edge; the kill switch disarms on the same step; auto-disarm 10 s after arming without a takeoff and 2 s after a landing (tests 2, 3).
+  - Every flight mode flies from the ground and back (tests 10 to 12): ANGLE hop, landing detected 0.95 s after touchdown; ALT_HOLD takeoff, height held within 2.4 cm while the roll stick is out, landed 0.90 s after touchdown, disarmed 2 s later; POS_HOLD forward stick 0.6 gives 2.86 m/s (target 2.96), 1.24 m braking distance after release, position held within 2.0 cm.
+  - Airmode is never on while on the ground (every flight). In ACRO at zero throttle, armed on the ground with full roll stick for 1 s: no airmode, integrators frozen, motor commands under 4e-9, no tilt (test 15).
+  - RC loss in POS_HOLD 9 m from home (test 13): RTL 0.500 s after the RC drops, climbs to the 8 m test RTL altitude, returns, lands 0.11 m from home, disarms.
+  - Battery at 3.2 V/cell in ALT_HOLD over home (test 16): low-battery RTL at once becomes LAND (within 3 m of home), reason 2, landed and disarmed.
+  - Bumpless engage (test 14): with `pos.hover_thrust` 20% low, ALT_HOLD → ANGLE (2 s, hover stick) → ALT_HOLD changes height by 5.3 cm with the hover-thrust estimate and 0.31 m without it. The estimate is within 0.3% of the true hover collective after 10 s of flight (time constant 2.1 s).
+  - A whole mission on `fsw_estimator` (test 17): arm, ALT_HOLD takeoff, POS_HOLD, fly out, RTL switch, land 0.14 m from home, disarm. Estimate within 3 cm of truth.
+  - The Simulink model matches `mode_logic_step.m` on 40 s of scripted inputs that visit all eight modes: modes and flags identical, values within 1.2e-6; single vs double identical modes, values 2.9e-6 (test 9). GRT code generation gives 1484 lines with no doubles (test 18).
+
 ## Open items
 - [x] Whether to carry a `ControllerStatus` message: yes, `RateCtrlStatus` for the rate loop (2026-10-28). The outer loops get theirs when they are built.
 - [x] Allocation needs airmode or desaturation: at the 7" hover thrust (thrust_norm ≈ 0.155) the low side has only ≈0.3 of normalized torque before motors hit idle, so a sharp 0.5 rad/s setpoint step would clip the motors on its feed-forward kick alone (≈1.0 on the first step). Done 2026-10-30 in `fsw_allocation`: roll/pitch-priority desaturation always, and airmode (`flags` bit5) to raise the collective. With airmode that step rises in 19 ms (48 ms without). The rate tests keep their 0.1 rad/s steps and airmode off, so their numbers stay comparable.
-- [ ] Mode logic (model 10) sets `flags` bit5 (airmode): only once airborne, never while landed.
+- [x] Mode logic (model 10) sets `flags` bit5 (airmode): only once airborne, never while landed. Done 2026-10-30 in `fsw_mode_logic`, with its own land detector (`fsw_mode_logic` tests 10 to 17 check it in flight).
 - [x] Estimator tilt drift during a held tilt (found by `fsw_attitude_ctrl` test 13): the stage-1 gravity tilt reference pulled the estimate towards level while the vehicle held a bank and accelerated (5.2° estimate error, 24.5° true on a 20° step). Fixed 2026-10-28 with the estimator's tilt-error gate (ICD-002, `est.acc_err_*`): 0.08° estimate error, 20.1° true, 0.17 s settling. Cost: recovery from a forced 30° tilt + 90° heading error is about 0.5 s slower (`fsw_estimator` test 3: heading 4.9° after 5 s, was 3.2°).
 - [x] Thrust in normalized units vs Newtons for the position loop: normalized (2026-10-29). `fsw_pos_ctrl` maps specific force to collective with one parameter, `pos.hover_thrust` (0.154 on the 7" placeholders, 1.0 kg·g / (4 · 15.9 N)), and the vertical integrator takes out its error (±20% tested). Newtons would need mass, kT and the thrust curve in the controller, and autotune or a hover-thrust estimator can trim `hover_thrust` later.
-- [ ] Hover-thrust estimate: a 20% `hover_thrust` error costs up to 0.33 m of height on enable and about 7 s to settle within 5 cm. A slow hover-thrust estimator (as PX4 has), fed by mode logic, would remove most of it.
+- [x] Hover-thrust estimate: a 20% `hover_thrust` error costs up to 0.33 m of height on enable and about 7 s to settle within 5 cm. Done 2026-10-30: `fsw_mode_logic` estimates it and sends it in `PositionSetpoint.hover_thrust`; the same error now costs 5.3 cm on a re-engage (0.31 m without, `fsw_mode_logic` test 14).
+- [ ] AUTOTUNE (mode 8) flies as ANGLE until `fsw_autotune` (model 11) exists.
+- [ ] Failsafe reason 5 (sensor) is not raised yet; a sensor timeout shows up as an estimator validity drop (reason 3).
+- [ ] Battery failsafe uses voltage only: no sag compensation from current, no capacity counting. RTL altitude and LAND assume flat ground at home height (no terrain, no rangefinder).
+- [ ] Land detector thresholds are first guesses checked only in sim; re-check on the bench (props off) and in the first hovers.

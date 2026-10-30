@@ -132,8 +132,27 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | Param | Type | Notes |
 |-------|------|-------|
 | `rc.protocol` | enum | CRSF, SBUS, ... |
-| `rc.map` | [u8;4+] | Which channel is roll/pitch/yaw/throttle/arm/mode |
-| `rc.rates` | struct | Stick-to-rate curves for acro (max rate, expo) |
+| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, RTL switch (0 = no RTL switch). Default [1..7]. Sim: `ml.rc_map` |
+| `rc.rates` | struct | Stick-to-rate curves for acro: `ml.acro_rate_max` [600, 600, 400] °/s and `ml.acro_expo` 0.4 per axis |
+
+## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)
+| Param | Default | Notes |
+|-------|---------|-------|
+| `mode_slots` | [2, 3, 4] | Mode for the mode switch low/mid/high (ANGLE, ALT_HOLD, POS_HOLD). Allowed: 1 ACRO, 2, 3, 4, 6 LAND, 8 AUTOTUNE |
+| `rc_deadband`, `rc_smooth_hz` | 0.02, 25 Hz | Stick deadband; two first-order stick low-passes |
+| `angle_max`, `yaw_rate_max`, `stick_expo`, `yaw_err_max` | 40°, 1.5 rad/s, 0.3, 0.5 rad | ANGLE tilt at full stick; yaw stick outside ACRO |
+| `hover_thrust`, `thr_max` | 0.154, 1.0 | Manual throttle curve 0 → 0, 0.5 → hover, 1 → max; also the hover estimate's start (= `pos.hover_thrust`) |
+| `thr_deadband`, `vel_max_up`, `vel_max_down`, `vel_max_xy`, `alt_tilt_max`, `hold_latch_vel` | 0.1, 3, 1.5, 5 m/s, 30°, 0.3 m/s | ALT_HOLD/POS_HOLD stick mapping and brake-then-hold |
+| `arm_thr_max`, `arm_tilt_max` | 0.05, 30° | Arming checks |
+| `disarm_thr`, `disarm_land_s`, `disarm_preflight_s` | 0.1, 2 s, 10 s | Auto-disarm |
+| `land_vz_max`, `land_vxy_max`, `land_rate_max`, `land_thr_frac`, `land_time_s` | 0.3 m/s, 0.5 m/s, 0.5 rad/s, 0.6, 1 s | Land detector |
+| `takeoff_thr_frac`, `takeoff_climb_m`, `takeoff_vz` | 0.8, 0.3 m, 0.3 m/s | Takeoff detector |
+| `airmode` | 1 | FlightMode bit5 while airborne |
+| `land_speed`, `rtl_alt`, `rtl_direct_radius`, `rtl_arrive_radius`, `rtl_arrive_vel`, `rtl_settle_s` | 0.7 m/s, 15 m, 3 m, 1 m, 0.5 m/s, 2 s | LAND and RTL |
+| `fs_rc_timeout_s` | 0.5 s | RC bad this long = RC loss |
+| `batt_cells`, `batt_v_low`, `batt_v_crit`, `batt_tau_s`, `batt_time_s` | 6, 3.5, 3.3 V/cell, 1 s, 2 s | ICD-005 `batt.*`; low → RTL, critical → LAND |
+| `fence_radius`, `fence_alt` | 300 m (0 = off), 120 m | Geofence → RTL |
+| `hte_enable`, `hte_tau_s`, `hte_airborne_s`, `hte_acc_max`, `hte_tilt_max`, `hte_min`, `hte_max` | 1, 2 s, 1 s, 2 m/s², 30°, 0.077, 0.31 | Hover-thrust estimator |
 
 ## Rules
 - The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed except gains during autotune.

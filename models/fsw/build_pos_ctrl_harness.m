@@ -72,6 +72,7 @@ fcn(h, 'TEST_ONLY_pilot', [1400 310 1550 420], {
     'pos_sp.accel_n = single(p(7:9));'
     'pos_sp.yaw_rad = single(p(10));'
     'pos_sp.yaw_rate = single(p(11));'
+    'pos_sp.hover_thrust = single(NaN);   % use pos.hover_thrust'
     'armed = p(12) > 0.5;'
     'mode.t_us = t_us;'
     'mode.mode = uint8(4);                 % POS_HOLD'

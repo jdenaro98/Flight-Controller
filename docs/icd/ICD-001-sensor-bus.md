@@ -61,6 +61,19 @@ Kept here because it's a hardware input with the same abstraction rule (protocol
 | `failsafe` | bool | | Receiver-reported failsafe |
 | `valid` | bool | | False on timeout |
 
+Channel conventions after the driver's mapping (`fsw_mode_logic`, 2026-10-30): roll +1 = right, pitch +1 = stick forward (nose down), yaw +1 = right (clockwise seen from above), throttle 0..1, switches −1..+1. Which channel is which is ICD-005 `rc.map`. Bus `RcInput` in `models/common/define_buses.m`.
+
+## BatteryStatus (10-50 Hz)
+Pack voltage from the board's ADC divider (added 2026-10-30 for `fsw_mode_logic`'s battery failsafe). Same abstraction rule: the driver scales to volts.
+| Field | Type | Unit | Notes |
+|-------|------|------|-------|
+| `t_us` | u64 | µs | |
+| `voltage_v` | f32 | V | Whole pack |
+| `current_a` | f32 | A | NaN without a current sensor |
+| `valid` | bool | | False if the ADC reading is out of range. Without a valid reading mode logic runs no battery failsafe |
+
+Bus `BatteryStatus` in `models/common/define_buses.m`. The sim feeds a scripted voltage (the plant's `MotorState.batt_v` is a constant until battery sag is modelled, ICD-006).
+
 ## Timing budget (transport delay)
 Transport delay is the time from the sample time `t_us` to the message being published into the flight core (ICD-000: delay = publish time − `t_us`). Filter and decimation group delay is not part of this budget; it is a design quantity, listed under Filter delay below. The IMU number is verified on hardware in FW-1 WP8.
 

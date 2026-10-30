@@ -94,8 +94,8 @@ classdef test_fsw_pos_ctrl < matlab.unittest.TestCase
             tc.verifyGreaterThan(min([pos.vel_max_xy pos.vel_max_up pos.vel_max_down pos.acc_max_xy]), single(0));
             % The ICD-003 bus matches the PositionSetpoint fields.
             b = evalin('base', 'PositionSetpoint');
-            tc.verifyEqual({b.Elements.Name}, {'t_us', 'pos_n', 'vel_n', 'accel_n', 'yaw_rad', 'yaw_rate'});
-            tc.verifyEqual({b.Elements.DataType}, {'uint64', 'single', 'single', 'single', 'single', 'single'});
+            tc.verifyEqual({b.Elements.Name}, {'t_us', 'pos_n', 'vel_n', 'accel_n', 'yaw_rad', 'yaw_rate', 'hover_thrust'});
+            tc.verifyEqual({b.Elements.DataType}, {'uint64', 'single', 'single', 'single', 'single', 'single', 'single'});
             % Model compiles, 50 Hz, single in and out.
             mdl = 'fsw_pos_ctrl';
             set_param(mdl, 'SimulationCommand', 'update');
@@ -123,6 +123,19 @@ classdef test_fsw_pos_ctrl < matlab.unittest.TestCase
             tc.verifyTrue(st.active);
             tc.verifyEqual(st.pos_ctrl, true(3, 1));
             tc.verifyEqual(s.integ, single([0; 0; 0]));
+            % Mode logic's hover estimate replaces the parameter when it is
+            % within thrust_min..max; outside that range it is ignored.
+            sp = tc.sp([1; 2; -10], NaN(3, 1), NaN(3, 1), NaN, 0);
+            for h = [0.18 0.9 0.01]
+                sp.hover_thrust = single(h);
+                [~, out] = pos_ctrl_step(s, sp, tc.vs(q, [1; 2; -10], [0; 0; 0], 51), ...
+                    tc.mode(true, tc.Flags), pos);
+                expected = single(h);
+                if h > pos.thrust_max || h < pos.thrust_min
+                    expected = pos.hover_thrust;
+                end
+                tc.verifyEqual(out.thrust, expected, 'AbsTol', single(1e-6));
+            end
         end
 
         function t03_attitude_construction(tc)
@@ -689,7 +702,8 @@ classdef test_fsw_pos_ctrl < matlab.unittest.TestCase
         %% Unit-test helpers
         function v = sp(~, p, vel, acc, yaw, yaw_rate)
             v = struct('t_us', uint64(0), 'pos_n', single(p(:)), 'vel_n', single(vel(:)), ...
-                'accel_n', single(acc(:)), 'yaw_rad', single(yaw), 'yaw_rate', single(yaw_rate));
+                'accel_n', single(acc(:)), 'yaw_rad', single(yaw), 'yaw_rate', single(yaw_rate), ...
+                'hover_thrust', single(NaN));
         end
 
         function v = vs(~, q, p, vel, k)
@@ -748,6 +762,12 @@ classdef test_fsw_pos_ctrl < matlab.unittest.TestCase
             in.sp.t_us = uint64(round(t*1e6));
             in.sp.pos_n = pSp; in.sp.vel_n = vSp; in.sp.accel_n = aSp;
             in.sp.yaw_rad = yaw; in.sp.yaw_rate = yawRate;
+            % Mode logic's hover estimate: not given, then a usable value,
+            % then one outside thrust_min..max (falls back to the parameter).
+            hov = NaN(n, 1);
+            hov(t >= 15 & t < 18) = 0.17;
+            hov(t >= 18 & t < 19) = 0.9;
+            in.sp.hover_thrust = hov;
             in.vs.t_us = uint64(round(t*1e6));
             in.vs.q_nb = q; in.vs.pos_n = p; in.vs.vel_n = v; in.vs.accel_n = a;
             in.vs.pos_valid = ~(t >= 13 & t < 14);
@@ -768,7 +788,8 @@ classdef test_fsw_pos_ctrl < matlab.unittest.TestCase
         function [sp, vs, mode] = inputsAt(~, in, k)
             sp = struct('t_us', in.sp.t_us(k), 'pos_n', single(in.sp.pos_n(k, :).'), ...
                 'vel_n', single(in.sp.vel_n(k, :).'), 'accel_n', single(in.sp.accel_n(k, :).'), ...
-                'yaw_rad', single(in.sp.yaw_rad(k)), 'yaw_rate', single(in.sp.yaw_rate(k)));
+                'yaw_rad', single(in.sp.yaw_rad(k)), 'yaw_rate', single(in.sp.yaw_rate(k)), ...
+                'hover_thrust', single(in.sp.hover_thrust(k)));
             vs = struct('t_us', in.vs.t_us(k), 'q_nb', single(in.vs.q_nb(k, :).'), ...
                 'pos_n', single(in.vs.pos_n(k, :).'), 'vel_n', single(in.vs.vel_n(k, :).'), ...
                 'accel_n', single(in.vs.accel_n(k, :).'), 'pos_valid', in.vs.pos_valid(k), ...

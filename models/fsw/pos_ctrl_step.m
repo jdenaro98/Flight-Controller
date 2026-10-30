@@ -3,7 +3,8 @@ function [s, out, status] = pos_ctrl_step(s, sp, vs, mode, pos)
 %   [s, out, status] = pos_ctrl_step(s, sp, vs, mode, pos)
 %   s      controller state (pos_ctrl_state_init.m), returned updated
 %   sp     ICD-003 PositionSetpoint (pos_n m, vel_n m/s, accel_n m/s^2,
-%          yaw_rad, yaw_rate rad/s; NaN = not given, see below)
+%          yaw_rad, yaw_rate rad/s, hover_thrust; NaN = not given, see
+%          below)
 %   vs     ICD-002 VehicleState (uses q_nb, pos_n, vel_n, accel_n, the
 %          validity flags and t_us)
 %   mode   ICD-003 FlightMode (uses armed, flags bit2 vel_ctrl_enabled, bit3
@@ -23,13 +24,21 @@ function [s, out, status] = pos_ctrl_step(s, sp, vs, mode, pos)
 %   horizontal part shrinks until the tilt is within tilt_max and |f|
 %   within thrust_max. The thrust axis is -f/|f|, the ZYX yaw yaw_rad (or
 %   the held/integrated heading when it is NaN), and the collective
-%   hover_thrust*|f|/g. An integrator axis freezes while the limits cut
+%   hover_thrust*|f|/g, with hover_thrust the setpoint's (mode logic's
+%   estimate) when it is finite and within thrust_min..thrust_max, else
+%   pos.hover_thrust. An integrator axis freezes while the limits cut
 %   that axis and the velocity error pushes further into them.
 %#codegen
 dt = pos.dt;
 c = @(v) cast(v, 'like', dt);
 z3 = zeros(3, 1, 'like', dt);
 g = c(9.80665);
+
+% Hover collective: mode logic's estimate if usable, else the parameter.
+hover = c(sp.hover_thrust);
+if ~(isfinite(hover) && hover >= pos.thrust_min && hover <= pos.thrust_max)
+    hover = pos.hover_thrust;
+end
 
 status.t_us = vs.t_us;
 status.vel_sp = z3;
@@ -89,7 +98,7 @@ if bad
     if s.yaw_holding
         out.q_nb_sp = yawQuat(s.yaw_hold);
     end
-    out.thrust = pos.hover_thrust;
+    out.thrust = hover;
     return
 end
 a_ff(isnan(a_ff)) = 0;
@@ -101,7 +110,7 @@ status.active = true;
 %% First enabled step: seed the filter and the heading hold
 if ~s.initialized
     s.initialized = true;
-    s.integ = z3;                     % I = 0 is hover_thrust
+    s.integ = z3;                     % I = 0 is the hover collective
     s.acc_f = a_meas;
     s.yaw_holding = false;
 end
@@ -146,8 +155,8 @@ if axy > pos.acc_max_xy
     u_lim(1:2) = u(1:2)*(pos.acc_max_xy/axy);
 end
 f = u_lim - [0; 0; g];
-fMin = g*pos.thrust_min/pos.hover_thrust;
-fMax = g*pos.thrust_max/pos.hover_thrust;
+fMin = g*pos.thrust_min/hover;
+fMax = g*pos.thrust_max/hover;
 f(3) = -min(max(-f(3), fMin), fMax);
 fxy = sqrt(f(1)^2 + f(2)^2);
 fxyMax = min(-f(3)*tan(pos.tilt_max), sqrt(max(fMax^2 - f(3)^2, zeros('like', dt))));
@@ -202,7 +211,7 @@ else
 end
 out.q_nb_sp = dcmToQuat([xb, yb, zb]);
 out.yaw_rate_ff = yaw_rate;
-thrust = pos.hover_thrust*fn/g;
+thrust = hover*fn/g;
 if pos.thrust_proj > 0
     thrust = thrust*max(zb.'*R(:, 3), zeros('like', dt));
 end

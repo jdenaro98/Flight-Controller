@@ -1,9 +1,10 @@
 function buses = define_buses()
 %DEFINE_BUSES Create the Simulink.Bus objects shared by the models and harnesses.
 %   Assigns ActuatorCommand, AllocationStatus, AttitudeSetpoint, BaroSample,
-%   BodyWrench, EnvState, FlightMode, GpsFix, HomePosition, ImuSample,
-%   KinematicState, MagSample, MotorState, PlantTruth, PositionSetpoint,
-%   RateSetpoint, TorqueThrustDemand and VehicleState in the base workspace (where Simulink resolves bus types)
+%   BatteryStatus, BodyWrench, EnvState, FlightMode, GpsFix, HomePosition,
+%   ImuSample, KinematicState, MagSample, MotorState, PlantTruth,
+%   PositionSetpoint, RateSetpoint, RcInput, TorqueThrustDemand and
+%   VehicleState in the base workspace (where Simulink resolves bus types)
 %   and also returns them in a struct. Field names, units and frames follow
 %   ICD-000 to ICD-004 and ICD-006.
 %   Plant buses are double (plant precision) except time stamps and flags.
@@ -52,6 +53,23 @@ buses.GpsFix = makeBus('GNSS fix (ICD-001)', {
     el('valid',     1, '',    'boolean')
     });
 
+% Pilot input: channels -1..+1, throttle 0..1 (the driver maps it).
+buses.RcInput = makeBus('RC receiver input, normalized (ICD-001)', {
+    el('t_us',     1,  'us', 'uint64')
+    el('channels', 16, '',   'single')
+    el('rssi',     1,  '%',  'uint8')
+    el('failsafe', 1,  '',   'boolean')
+    el('valid',    1,  '',   'boolean')
+    });
+
+% NaN current = no current sensor.
+buses.BatteryStatus = makeBus('Battery pack voltage and current (ICD-001)', {
+    el('t_us',      1, 'us', 'uint64')
+    el('voltage_v', 1, 'V',  'single')
+    el('current_a', 1, 'A',  'single')
+    el('valid',     1, '',   'boolean')
+    });
+
 % ICD-004 ActuatorCommand, as the flight core produces it (motor is f32).
 buses.ActuatorCommand = makeBus('Normalized motor commands from allocation (ICD-004)', {
     el('t_us',       1, 'us', 'uint64')
@@ -70,7 +88,8 @@ buses.FlightMode = makeBus('Flight mode and controller enables (ICD-003)', {
     });
 
 % NaN in a pos_n axis = not position-controlled; NaN vel_n/accel_n = no
-% feed-forward; NaN yaw_rad = hold the heading (and integrate yaw_rate).
+% feed-forward; NaN yaw_rad = hold the heading (and integrate yaw_rate);
+% NaN hover_thrust = use the pos.hover_thrust parameter.
 buses.PositionSetpoint = makeBus('Position, velocity and heading setpoint (ICD-003)', {
     el('t_us',     1, 'us',    'uint64')
     el('pos_n',    3, 'm',     'single')
@@ -78,6 +97,7 @@ buses.PositionSetpoint = makeBus('Position, velocity and heading setpoint (ICD-0
     el('accel_n',  3, 'm/s^2', 'single')
     el('yaw_rad',  1, 'rad',   'single')
     el('yaw_rate', 1, 'rad/s', 'single')
+    el('hover_thrust', 1, '',  'single')
     });
 
 buses.AttitudeSetpoint = makeBus('Attitude setpoint (ICD-003)', {
