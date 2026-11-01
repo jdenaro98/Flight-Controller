@@ -19,7 +19,7 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | Param | Type | Unit | Example (5" quad-X) | Notes |
 |-------|------|------|---------------------|-------|
 | `frame.mass` | f32 | kg | 0.65 | |
-| `frame.inertia` | [f32;3] | kg·m² | [3e-3, 3e-3, 5e-3] | Diagonal to start; autotune refines the effective value |
+| `frame.inertia` | [f32;3] | kg·m² | [3e-3, 3e-3, 5e-3] | Diagonal to start; autotune identifies K = τ_max/J, which gives the effective value |
 | `frame.num_motors` | u8 | | 4 | |
 | `frame.motor_pos_b` | [[f32;3];8] | m | ±0.08, ±0.08, 0 | Motor positions relative to CG in body frame. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
 | `frame.motor_dir` | [i8;8] | | [+1,+1,-1,-1] | ICD-000 spin convention. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
@@ -69,6 +69,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `rate.kff` | [f32;3] | Feed-forward on the filtered setpoint derivative, normalized torque per rad/s² (that is, seconds). kff = kd gives the setpoint a D-on-error response. Default [0.0085, 0.0085, 0] |
 | `rate.dterm_lpf_hz` | f32 | First-order low-pass on the D-term. Default 100 |
 | `rate.ff_lpf_hz` | f32 | First-order low-pass on the feed-forward derivative (the attitude loop updates the setpoint at 500 Hz). Default 50 |
+| `rate.ff_max` | f32 | Clamp on the feed-forward term while the attitude loop drives the setpoint, normalized torque. Default 0.15 |
 | `rate.i_limit` | [f32;3] | Integrator clamp, normalized torque. Default 0.3 |
 | `att.kp` | [f32;3] | Attitude P gain per axis, rad/s per rad of error (ICD-003; the yaw entry also sets the tilt-priority weight `yaw_w` = kp_yaw/kp_roll). 7" default [20, 20, 3] (`models/fsw/att_ctrl_params.m`): 3.3 Hz roll/pitch crossover, 0.46 Hz yaw |
 | `att.rate_limit` | [f32;3] | Clamp on the rate setpoint, rad/s, after the yaw feed-forward. Default [3.5, 3.5, 1.5] (angle mode) |
@@ -138,7 +139,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 ## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)
 | Param | Default | Notes |
 |-------|---------|-------|
-| `mode_slots` | [2, 3, 4] | Mode for the mode switch low/mid/high (ANGLE, ALT_HOLD, POS_HOLD). Allowed: 1 ACRO, 2, 3, 4, 6 LAND, 8 AUTOTUNE |
+| `mode_slots` | [2, 3, 4] | Mode for the mode switch low/mid/high (ANGLE, ALT_HOLD, POS_HOLD). Allowed: 1 ACRO, 2, 3, 4, 6 LAND, 8 AUTOTUNE (slot it to tune) |
 | `rc_deadband`, `rc_smooth_hz` | 0.02, 25 Hz | Stick deadband; two first-order stick low-passes |
 | `angle_max`, `yaw_rate_max`, `stick_expo`, `yaw_err_max` | 40°, 1.5 rad/s, 0.3, 0.5 rad | ANGLE tilt at full stick; yaw stick outside ACRO |
 | `hover_thrust`, `thr_max` | 0.154, 1.0 | Manual throttle curve 0 → 0, 0.5 → hover, 1 → max; also the hover estimate's start (= `pos.hover_thrust`) |
@@ -146,6 +147,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `arm_thr_max`, `arm_tilt_max` | 0.05, 30° | Arming checks |
 | `disarm_thr`, `disarm_land_s`, `disarm_preflight_s` | 0.1, 2 s, 10 s | Auto-disarm |
 | `land_vz_max`, `land_vxy_max`, `land_rate_max`, `land_thr_frac`, `land_time_s` | 0.3 m/s, 0.5 m/s, 0.5 rad/s, 0.6, 1 s | Land detector |
+| `land_contact_s` | 0.2 s | Descent stalled this long: stop steering horizontally |
 | `takeoff_thr_frac`, `takeoff_climb_m`, `takeoff_vz` | 0.8, 0.3 m, 0.3 m/s | Takeoff detector |
 | `airmode` | 1 | FlightMode bit5 while airborne |
 | `land_speed`, `rtl_alt`, `rtl_direct_radius`, `rtl_arrive_radius`, `rtl_arrive_vel`, `rtl_settle_s` | 0.7 m/s, 15 m, 3 m, 1 m, 0.5 m/s, 2 s | LAND and RTL |
@@ -154,8 +156,21 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `fence_radius`, `fence_alt` | 300 m (0 = off), 120 m | Geofence → RTL |
 | `hte_enable`, `hte_tau_s`, `hte_airborne_s`, `hte_acc_max`, `hte_tilt_max`, `hte_min`, `hte_max` | 1, 2 s, 1 s, 2 m/s², 30°, 0.077, 0.31 | Hover-thrust estimator |
 
+## AUTOTUNE (`at`, `models/fsw/autotune_params.m`; ICD-003 Autotune)
+| Param | Default | Notes |
+|-------|---------|-------|
+| `periods` | [333, 222, 154, 100, 62, 40, 25] | Samples per period at 1 kHz: 3, 4.5, 6.5, 10, 16, 25, 40 Hz |
+| `amp`, `amp_scale` | [0.06, 0.06, 0.2], [3, 2.2, 1.5, 1, 1, 1, 1] | Sine amplitude, normalized torque, per axis; multiplier per frequency (the loop cancels most of a low-frequency sine). Largest: 0.18 roll/pitch, 0.6 yaw |
+| `n_settle`, `n_half`, `n_gap`, `n_wait` | 300, 500, 500, 1000 | Samples: settling, each half of the sum window (both rounded up to whole periods), between axes, quiet flight before the start |
+| `stick_quiet`, `thr_quiet`, `rate_quiet`, `tilt_quiet` | 0.05, 0.12, 0.5 rad/s, 15° | Start conditions |
+| `stick_abort`, `rate_abort`, `tilt_abort` | 0.3, 6 rad/s, 35° | Abort conditions |
+| `u_min`, `spread_max`, `max_retries` | 2e-4, 0.2, 6 | Frequency point checks, retries per axis |
+| `tau_min`, `tau_max`, `td_max`, `fit_err_max` | 5 ms, 300 ms, 20 ms, 0.15 | Fit checks |
+| `use_d`, `fc_hz`, `pm_target`, `pm_min`, `gm_min_db`, `ki_ratio`, `gain_ratio` | [1, 1, 0], 15 Hz, 54°, 50°, 8 dB, [30, 30, 14], 5 | Gain design |
+| `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
+
 ## Rules
-- The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed except gains during autotune.
+- The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed: `fsw_autotune` publishes `RateGains`, and the parameter store commits them at disarm while `valid`.
 - Every parameter has default, min, max and units in a single source-of-truth table (later: one TOML/YAML file that generates the Rust struct, the Simulink init script and the ground-tool metadata).
 
 ## Open items

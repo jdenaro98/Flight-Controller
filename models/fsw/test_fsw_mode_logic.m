@@ -301,11 +301,18 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             [~, o] = tc.hold(ml, s, 0.5, tc.rc('arm', 1, 'mode', tc.SwPos, 'rtl', 1, 'thr', 0.5), ...
                 tc.vs('pos', [1 1 -5], 'att_valid', false, 'alt_valid', false));
             tc.verifyEqual(double(o.mode.mode), tc.LAND);
-            % AUTOTUNE flies as ANGLE until fsw_autotune exists.
-            ml.mode_slots = uint8([8; 3; 4]);
-            s = tc.armedInAir(ml, tc.SwAngle, vs);
-            [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', -1, 'thr', 0.5), vs);
-            tc.verifyEqual(double(o.mode.mode), tc.ANGLE);
+            % AUTOTUNE reports mode 8 and flies as ALT_HOLD, or as ANGLE
+            % without an altitude estimate.
+            ml.mode_slots = uint8([2; 3; 8]);
+            s = tc.armedInAir(ml, tc.SwPos, vs);
+            [s, o] = tc.hold(ml, s, 0.3, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0.5), vs);
+            tc.verifyEqual(double(o.mode.mode), 8);
+            tc.verifyEqual(double(o.mode.flags), 15 + 32);
+            tc.verifyEqual(double(o.pos.pos_n(3)), -5, 'AbsTol', 1e-5);
+            tc.verifyTrue(all(isnan(o.pos.pos_n(1:2))));
+            [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0.5), ...
+                tc.vs('pos', [10 0 -5], 'alt_valid', false));
+            tc.verifyEqual([double(o.mode.mode) double(o.mode.flags) double(o.mode.failsafe_reason)], [8 35 3]);
         end
 
         function t06_failsafes(tc)
@@ -411,6 +418,22 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             s = tc.armedInAir(ml, tc.SwAngle, tc.vs('pos', [0 0 -5]));
             [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwAngle, 'thr', 0.5), tc.vs('pos', [0 0 -5]));
             tc.verifyEqual(double(o.mode.flags), 3);
+            % Ground contact in POS_HOLD with the stick down: the descent
+            % stalls, and after land_contact_s it stops steering (no position
+            % setpoint, velocity setpoint = measured) and stops estimating
+            % the hover thrust. Before that it still holds position.
+            ml = mode_logic_params();
+            vsG = tc.vs('pos', [3 0 -1], 'vel', [0.1 0 0]);
+            s = tc.armedInAir(ml, tc.SwPos, tc.vs('pos', [3 0 -1]));
+            s.air_s = ml.hte_airborne_s;
+            [s, o] = tc.hold(ml, s, 0.1, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0.5), vsG);
+            tc.verifyEqual(double(o.pos.pos_n(1:2)), [3; 0], 'AbsTol', 1e-5);
+            h0 = o.st.hover_thrust;
+            [~, o, L] = tc.hold(ml, s, 0.3, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0), vsG, 24, 0.08);
+            tc.verifyTrue(all(isnan(o.pos.pos_n(1:2))));
+            tc.verifyEqual(double(o.pos.vel_n(1:2)), [0.1; 0], 'AbsTol', 1e-6);
+            tc.verifyEqual(o.st.hover_thrust, h0, 'AbsTol', single(5e-4), 'not while on the ground');
+            tc.verifyFalse(any(L.landed));
             tc.record('t07_land_detector', struct('alt_hold_land_detect_s', tLand));
         end
 
@@ -964,8 +987,8 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
                     h = double(ml.hover_thrust);
                     sh = 0.5 + (v.hover_tn - h)/(2*(1 - h));
                     ev = [arm; {0, 'mode', tc.SwAngle; 1.5, 'thr', 0.53; 2.0, 'thr', 0.40
-                          2.8, 'thr', sh; 3.5, 'roll', 0.2; 4.0, 'roll', 0; 6.0, 'thr', 0.45
-                          7.0, 'thr', 0.25; 9.0, 'thr', 0}];
+                          2.8, 'thr', sh; 3.5, 'roll', 0.2; 4.0, 'roll', 0; 5.4, 'thr', 0.25
+                          9.0, 'thr', 0}];
                 case 'alt'
                     T = 20;
                     ev = [arm; {0, 'mode', tc.SwAlt; 2, 'thr', 0.8; 4, 'thr', 0.5

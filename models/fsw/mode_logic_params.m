@@ -15,7 +15,8 @@ s = @single;
 ml.rc_map = uint8([1; 2; 3; 4; 5; 6; 7]);
 % Mode for each position of the 3-position mode switch (low < -1/3, mid,
 % high > 1/3), ICD-003 numbers: 1 ACRO, 2 ANGLE, 3 ALT_HOLD, 4 POS_HOLD,
-% 6 LAND. AUTOTUNE (8) flies as ANGLE until fsw_autotune exists.
+% 6 LAND. AUTOTUNE (8) flies as ALT_HOLD (ANGLE without an altitude
+% estimate) and reports mode 8 while fsw_autotune excites the rate loop.
 ml.mode_slots = uint8([2; 3; 4]);
 ml.rc_deadband = s(0.02);             % roll/pitch/yaw stick deadband (fraction of full stick)
 % Stick smoothing: two first-order low-passes in series at this corner
@@ -63,6 +64,7 @@ ml.land_vxy_max = s(0.5);             % m/s
 ml.land_rate_max = s(0.5);            % rad/s, every body axis
 ml.land_thr_frac = s(0.6);            % manual modes: collective below this x hover_thrust
 ml.land_time_s = s(1.0);              % all conditions this long -> landed
+ml.land_contact_s = s(0.2);            % descent stalled this long -> stop steering horizontally
 ml.takeoff_thr_frac = s(0.8);         % manual modes: collective above this x hover_thrust -> airborne
 ml.takeoff_climb_m = s(0.3);          % or climbed this far above the landed height
 ml.takeoff_vz = s(0.3);               % or climbing faster than this, m/s

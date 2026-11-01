@@ -361,6 +361,13 @@ switch eff
         pos_sp.vel_n(3) = ml.land_speed;
         zDown = ml.land_speed;
 end
+% Ground contact: the descent has stalled (the land detector's timer, last
+% step's value). The vehicle can't translate any more and the collective is
+% low, so a position error would become a large tilt. Stop steering it.
+if zDown > z && s.land_s >= ml.land_contact_s - dt/2 && velOk
+    pos_sp.pos_n(1:2) = [nanv; nanv];
+    pos_sp.vel_n(1:2) = v(1:2);
+end
 
 %% Land detector
 manual = eff == ACRO || eff == ANGLE;
@@ -409,7 +416,7 @@ end
 
 %% Hover-thrust estimate: the collective that gives zero vertical acceleration
 th = c(demand.thrust);
-if s.armed && ~s.landed && s.air_s >= ml.hte_airborne_s - dt/2 && stateOk && isfinite(th) && ...
+if s.armed && ~s.landed && s.land_s <= z && s.air_s >= ml.hte_airborne_s - dt/2 && stateOk && isfinite(th) && ...
         th > c(0.02) && th < c(0.95) && abs(a(3)) < ml.hte_acc_max && ...
         cosTilt > cos(ml.hte_tilt_max)
     hm = th*cosTilt*g/(g - a(3));
@@ -440,6 +447,9 @@ if s.armed
 end
 mode.t_us = vs.t_us;
 mode.mode = eff;
+if s.armed && ~s.fs_active && req == uint8(8)
+    mode.mode = uint8(8);             % flies as eff; fsw_autotune keys on this
+end
 mode.armed = s.armed;
 mode.flags = flags;
 mode.failsafe_reason = reason;
@@ -504,7 +514,7 @@ end
 
 function [eff, degraded] = degrade(req, attOk, altOk, posOk)
 % The requested mode, or the best one below it the estimator supports.
-eff = uint8(2);                       % ANGLE (also for AUTOTUNE until it exists)
+eff = uint8(2);                       % ANGLE
 switch req
     case uint8(1)
         eff = uint8(1);
@@ -514,6 +524,10 @@ switch req
         elseif altOk
             eff = uint8(3);
         end
+    case uint8(8)                     % AUTOTUNE: the rate-loop test flown in ALT_HOLD
+        if altOk
+            eff = uint8(3);
+        end
     case uint8(3)
         if altOk
             eff = uint8(3);
@@ -521,8 +535,9 @@ switch req
     case uint8(6)
         eff = uint8(6);
 end
-degraded = (req ~= uint8(1) && ~attOk) || ((req == uint8(4) || req == uint8(5)) && ~posOk) || ...
-    (req == uint8(3) && ~altOk);
+degraded = (req ~= uint8(1) && ~attOk) || ...
+    ((req == uint8(4) || req == uint8(5)) && ~posOk) || ...
+    ((req == uint8(3) || req == uint8(8)) && ~altOk);
 end
 
 function s = armVehicle(s, pd, psi)

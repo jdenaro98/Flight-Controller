@@ -14,7 +14,8 @@ function [s, out, status] = rate_ctrl_step(s, sp, vs, mode, alloc, rate)
 %   Numeric outputs take the class of rate.dt: single in the model, double
 %   when the numerics test runs this file in double.
 %
-%   u = kp*e + I - kd*d(rate)/dt + kff*d(sp)/dt, clamped to +/-1, with
+%   u = kp*e + I - kd*d(rate)/dt + kff*d(sp)/dt, clamped to +/-1 (the FF
+%   term to +/-ff_max first while the attitude loop drives it), with
 %   e = sp - rate. The D-term acts on the measured rate (no kick on a
 %   setpoint step); both derivatives pass a first-order low-pass. The
 %   integrator holds ki*e*dt sums (so a gain change doesn't jump the
@@ -81,6 +82,9 @@ d = -rate.kd.*s.d_f;
 wf = c(2*pi)*rate.ff_lpf_hz*dt;
 s.ff_f = s.ff_f + wf/(1 + wf)*((w_sp - s.sp_prev)/dt - s.ff_f);
 ff = rate.kff.*s.ff_f;
+if bitand(mode.flags, uint16(2)) ~= 0
+    ff = min(max(ff, -rate.ff_max), rate.ff_max);
+end
 
 %% Integrator with anti-windup
 freeze_all = bitand(mode.flags, uint16(16)) ~= 0;

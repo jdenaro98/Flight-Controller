@@ -4,7 +4,7 @@ Status: draft v0.1
 Producer: `fsw_estimator` (estimated) / `plant_6dof` (truth, sim only)
 Consumer: all controllers, `fsw_mode_logic`, telemetry, logger
 
-The same `VehicleState` bus is produced by the plant (truth) and the estimator. A variant switch in `harness_closed_loop` picks which one feeds the controllers, so M2 (truth) and M3 (estimated) differ by one switch.
+The same `VehicleState` bus is produced by the plant (truth) and the estimator. A variant in `harness_closed_loop` (`use_truth`, block `fsw_mil/state_source`) picks which one feeds mode logic and the controllers, so M2 (truth) and M3 (estimated) differ by one switch.
 
 ## VehicleState
 | Field | Type | Unit | Frame | Rate | Notes |

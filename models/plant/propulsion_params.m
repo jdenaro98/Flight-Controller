@@ -4,7 +4,8 @@ function pp = propulsion_params(preset)
 %   propulsion_params('hex_x') returns a hex-X with the same motors and arm
 %   radius. pp = propulsion_params('quad_x_7in') returns the 7" quad-X (the
 %   project's vehicle; placeholder motor and prop numbers until there is
-%   thrust-stand data). The 5" set stays the default because models 1 to 5
+%   thrust-stand data); pp = propulsion_params('hex_x_7in') the same arms,
+%   motors and props on a hex-X frame. The 5" set stays the default because models 1 to 5
 %   were verified with it. The model reads it as the base workspace variable `pp`. Tests
 %   copy it, change fields, and pass it back with
 %   Simulink.SimulationInput/setVariable.
@@ -20,7 +21,7 @@ if nargin < 1
 end
 
 arm = 0.08;                               % m, x and y offset of each quad-X motor
-is7 = strcmpi(preset, 'quad_x_7in');
+is7 = any(strcmpi(preset, {'quad_x_7in', 'hex_x_7in'}));
 if is7
     arm = 0.11;                           % m, ~310 mm motor-to-motor diagonal
 end
@@ -29,7 +30,7 @@ switch lower(preset)
         pos_xy = arm*[ 1 -1  1 -1
                        1 -1 -1  1];
         dir = [1 1 -1 -1];
-    case 'hex_x'
+    case {'hex_x', 'hex_x_7in'}
         % Same arm radius as the quad. Angles from body +x towards +y.
         ang = deg2rad([90 -90 -30 150 30 -150]);
         pos_xy = sqrt(2)*arm*[cos(ang); sin(ang)];

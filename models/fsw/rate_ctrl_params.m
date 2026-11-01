@@ -24,6 +24,12 @@ rate.kd = s([0.0085; 0.0085; 0]);     % per (rad/s^2), on the measured rate
 rate.kff = s([0.0085; 0.0085; 0]);
 rate.dterm_lpf_hz = s(100);           % Hz, first-order low-pass on the D-term
 rate.ff_lpf_hz = s(50);               % Hz, first-order low-pass on the FF derivative
+% Clamp on the FF term while the attitude loop drives the setpoint (flags
+% bit1). Its setpoint moves in steps (50 Hz position loop, stick steps), and
+% unclamped each step drives the motors to full scale for a few ms; airmode
+% then lifts the collective (a hex climbed 1 m/s from a stick step in
+% harness_closed_loop). ACRO's smoothed stick keeps the full lead.
+rate.ff_max = s(0.15);                % normalized torque
 rate.i_limit = s([0.3; 0.3; 0.3]);    % normalized torque, integrator clamp
 
 rate.dt = s(1e-3);                    % s, base rate 1 kHz
