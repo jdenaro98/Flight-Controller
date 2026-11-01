@@ -34,7 +34,7 @@ Rule: **everything that crosses into the flight core is already in `B` or `N`.**
 - Vectors are fixed-size arrays `[f32; 3]` ordered x, y, z.
 
 ## Timestamps and validity
-Every message carries `t_us` = the time the data was **sampled** (not the time it was published). Every sensor sub-message carries a `valid` flag; consumers must check it. Delay = publish time − `t_us`; budgets are listed per ICD.
+Every message carries `t_us` = the time the data was **sampled** (not the time it was published). Every sensor sub-message carries a `valid` flag; consumers must check it. Delay = publish time − `t_us` (transport delay); budgets are listed per ICD. Filter and decimation group delay is a separate design quantity (ICD-001 lists the IMU's).
 
 ## Rate plan (baseline, adjust after M2/M4)
 | Signal / task | Rate |
@@ -45,7 +45,7 @@ Every message carries `t_us` = the time the data was **sampled** (not the time i
 | Attitude controller | 500 Hz |
 | Estimator attitude update | 1 kHz (predict), corrections at sensor rate |
 | Position/velocity controller | 50 Hz |
-| Mode logic | 50 Hz |
+| Mode logic | 500 Hz (with the attitude controller, so RC stick smoothing runs above the 50-150 Hz packet rate; was 50 Hz until 2026-10-30) |
 | Mag | 50-100 Hz |
 | Baro | 25-50 Hz |
 | GPS | 5-10 Hz |

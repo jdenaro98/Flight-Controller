@@ -11,29 +11,43 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 |-------|------|------|---------|-------|
 | `board.rot_b_brd` | enum or [f32;4] | | `ROT_NONE` | Board-to-body rotation (common 90° steps as enum, quaternion for custom) |
 | `board.imu_rot` | enum | | | Sensor-to-board rotation per IMU instance, from the board definition |
-| `board.mag_rot` | enum | | | Per mag instance (external mags often rotated) |
+| `board.mag_rot` | enum | | | Per mag instance (external mags often rotated). For a mag on the GPS mast this is relative to the body, not the board |
+| `board.imu_pos_b` | [f32;3] | m | [0,0,0] | IMU position relative to the CG, body frame (lever arm) |
 | `board.imu_bus` | struct | | SPI1, CS=PA4, INT=PC4 | Board definition data, not tuned by the user |
 
 ## FRAME (geometry and mass)
 | Param | Type | Unit | Example (5" quad-X) | Notes |
 |-------|------|------|---------------------|-------|
 | `frame.mass` | f32 | kg | 0.65 | |
-| `frame.inertia` | [f32;3] | kg·m² | [3e-3, 3e-3, 5e-3] | Diagonal to start; autotune refines the effective value |
+| `frame.inertia` | [f32;3] | kg·m² | [3e-3, 3e-3, 5e-3] | Diagonal to start; autotune identifies K = τ_max/J, which gives the effective value |
 | `frame.num_motors` | u8 | | 4 | |
-| `frame.motor_pos_b` | [[f32;3];8] | m | ±0.08, ±0.08, 0 | Motor positions relative to CG in body frame |
-| `frame.motor_dir` | [i8;8] | | [+1,+1,-1,-1] | ICD-000 spin convention |
+| `frame.motor_pos_b` | [[f32;3];8] | m | ±0.08, ±0.08, 0 | Motor positions relative to CG in body frame. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
+| `frame.motor_dir` | [i8;8] | | [+1,+1,-1,-1] | ICD-000 spin convention. Index order follows PX4: quad-X 1 FR CCW, 2 RL CCW, 3 FL CW, 4 RR CW |
 | `frame.motor_axis_b` | [[f32;3];8] | | [0,0,-1] | Thrust direction (supports tilted motors) |
-| `frame.drag_coeff` | [f32;3] | N/(m/s)² | | Plant and optionally estimator |
+| `frame.drag_coeff` | [f32;3] | N/(m/s)² | | Plant and optionally estimator. Sea-level value (ρ = 1.225); the plant scales it by ρ/1.225 |
 | `frame.preset` | enum | | QUAD_X | Convenience: fills positions/dirs for standard layouts |
+
+### Motor index order
+Motor indices (ICD-004 `motor[i]`, `frame.*[i]`) follow PX4's mixer geometry so PX4 references and ESC wiring diagrams line up. Positions are angles from body +x towards +y.
+
+| Preset | 1 | 2 | 3 | 4 | 5 | 6 |
+|--------|---|---|---|---|---|---|
+| `QUAD_X` | front-right CCW | rear-left CCW | front-left CW | rear-right CW | | |
+| `HEX_X` | right (90°) CW | left (−90°) CCW | front-left (−30°) CW | rear-right (150°) CCW | front-right (30°) CCW | rear-left (−150°) CW |
+
+The sim parameter sets live in `models/plant/propulsion_params.m` (`'quad_x'`, `'hex_x'`, `'quad_x_7in'`).
+
+Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`, `prop.kq`/`prop.kt`, `prop.idle` and `prop.thrust_expo`, and builds its effectiveness matrix and mixer from them at boot and on a parameter change (`models/fsw/alloc_params.m` → `alloc_init.m`, ICD-003). Changing the frame means changing these parameters. No mixer table is entered by hand.
 
 ## PROPULSION (motor + prop + battery)
 | Param | Type | Unit | Example | Notes |
 |-------|------|------|---------|-------|
-| `prop.kt` | f32 | N/(rad/s)² | | Thrust coefficient |
-| `prop.kq` | f32 | N·m/(rad/s)² | | Torque coefficient |
+| `prop.kt` | f32 | N/(rad/s)² | | Thrust coefficient at sea-level density (ρ = 1.225); the plant scales thrust by ρ/1.225 |
+| `prop.kq` | f32 | N·m/(rad/s)² | | Torque coefficient at sea-level density; scaled the same way |
 | `prop.omega_max` | f32 | rad/s | | At full command and nominal voltage |
 | `prop.tau_motor` | f32 | s | 0.02-0.04 | First-order motor time constant; autotune identifies it |
-| `prop.thrust_expo` | f32 | | 0.0-1.0 | Thrust curve linearization (PX4-style) |
+| `prop.thrust_expo` | f32 | | 0.0-1.0 | Thrust curve linearization (PX4-style): allocation's model of the curve, thrust_norm = (1-e)·u_esc + e·u_esc² (ICD-004). 1 matches the 7" placeholders' plant (`plant_thrust_curve` = 1). Default 1 (`models/fsw/alloc_params.m`) |
+| `prop.plant_thrust_curve` | f64 | | 1.0 | Sim only: the plant's true thrust curve, `thrust_norm = (1-e)·u + e·u²`, `ω_ss = omega_max·sqrt(thrust_norm)`. Kept separate from `thrust_expo` so the FSW's linearization can be tested against a mismatched plant |
 | `prop.idle` | f32 | normalized | 0.05 | Minimum armed output |
 | `batt.cells` | u8 | | 4 | |
 | `batt.capacity_mah` | f32 | mAh | | |
@@ -51,14 +65,60 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 ## CONTROL (gains; autotune writes these)
 | Param | Type | Notes |
 |-------|------|-------|
-| `rate.kp`, `rate.ki`, `rate.kd`, `rate.kff` | [f32;3] | Per axis, acting on normalized torque (ICD-003) |
-| `rate.dterm_lpf_hz` | f32 | |
-| `rate.i_limit` | [f32;3] | |
-| `att.kp` | [f32;3] | |
-| `att.rate_limit` | [f32;3] | rad/s |
-| `pos.kp`, `vel.kp`, `vel.ki`, `vel.kd` | [f32;3] | |
+| `rate.kp`, `rate.ki`, `rate.kd` | [f32;3] | Per axis, acting on normalized torque (ICD-003): per rad/s, per rad, per rad/s². kd acts on the measured rate. 7" defaults [0.19, 0.19, 0.4], [0.6, 0.6, 0.4], [0.0085, 0.0085, 0] (`models/fsw/rate_ctrl_params.m`) |
+| `rate.kff` | [f32;3] | Feed-forward on the filtered setpoint derivative, normalized torque per rad/s² (that is, seconds). kff = kd gives the setpoint a D-on-error response. Default [0.0085, 0.0085, 0] |
+| `rate.dterm_lpf_hz` | f32 | First-order low-pass on the D-term. Default 100 |
+| `rate.ff_lpf_hz` | f32 | First-order low-pass on the feed-forward derivative (the attitude loop updates the setpoint at 500 Hz). Default 50 |
+| `rate.ff_max` | f32 | Clamp on the feed-forward term while the attitude loop drives the setpoint, normalized torque. Default 0.15 |
+| `rate.i_limit` | [f32;3] | Integrator clamp, normalized torque. Default 0.3 |
+| `att.kp` | [f32;3] | Attitude P gain per axis, rad/s per rad of error (ICD-003; the yaw entry also sets the tilt-priority weight `yaw_w` = kp_yaw/kp_roll). 7" default [20, 20, 3] (`models/fsw/att_ctrl_params.m`): 3.3 Hz roll/pitch crossover, 0.46 Hz yaw |
+| `att.rate_limit` | [f32;3] | Clamp on the rate setpoint, rad/s, after the yaw feed-forward. Default [3.5, 3.5, 1.5] (angle mode) |
+| `pos.kp` | [f32;3] | Position P gain, (m/s) per m, N/E/D. 7" default [1, 1, 1] (`models/fsw/pos_ctrl_params.m`): about 0.16 Hz |
+| `pos.vel_kp`, `pos.vel_ki`, `pos.vel_kd` | [f32;3] | Velocity PID (were `vel.*`; one struct with the position gains), m/s² per m/s, per m, per m/s² (kd on the measured `accel_n`). Defaults [5, 5, 5], [1.5, 1.5, 2], [0, 0, 0]: 0.78 Hz crossover, 70° phase margin |
+| `pos.vel_d_lpf_hz` | f32 | First-order low-pass on `accel_n` for the D-term. Default 5 |
+| `pos.vel_i_limit` | [f32;3] | Velocity integrator clamp, m/s². Default [4, 4, 4] |
+| `pos.vel_aw` | f32 | Anti-windup on (1) / off (0, tests only). Default 1 |
+| `pos.vel_max_xy`, `pos.vel_max_up`, `pos.vel_max_down` | f32 | Speed limits, m/s: horizontal norm, climb, descent. Default 5, 3, 1.5 |
+| `pos.acc_max_xy` | f32 | Horizontal acceleration limit (norm), m/s². Default 5 |
+| `pos.tilt_max` | f32 | Thrust-axis tilt limit, rad. Default 35° |
+| `pos.hover_thrust` | f32 | Normalized collective that hovers (ICD-003). Default 0.154 (7" placeholders) |
+| `pos.thrust_min`, `pos.thrust_max` | f32 | Collective limits. Default 0.05, 0.5 |
+| `pos.thrust_proj` | f32 | Scale the collective by the cosine between the commanded and current thrust axis (1) or not (0). Default 0 |
 | `filt.gyro_lpf_hz` | f32 | |
 | `filt.notch_*` | | Static or RPM-tracking notch settings |
+
+## ESTIMATOR (`est`, stage-1 complementary filters; `models/fsw/estimator_params.m`)
+| Param | Type | Unit | Default | Notes |
+|-------|------|------|---------|-------|
+| `est.kp_acc` | f32 | rad/s | 1.0 | Mahony tilt correction gain |
+| `est.kp_mag` | f32 | rad/s | 1.0 | Heading correction gain (mag projected onto the horizontal plane) |
+| `est.ki` | f32 | 1/s | 0.05 | Gyro bias integral gain |
+| `est.ki_err_max` | f32 | rad | 0.05 | Anti-windup: integrate the bias only while the correction error is below this |
+| `est.acc_gps_comp` | bool | | true | Tilt reference from GPS vs IMU velocity change (handles sustained accelerations) |
+| `est.acc_ref_fixes` | u8 | | 10 | Window for that comparison, in fixes (1 s at 10 Hz; at most 12 for the 1.28 s buffer with 100 ms latency) |
+| `est.acc_ref_max_age_s` | f32 | s | 0.3 | Fall back to the gravity reference without a fresh GPS reference |
+| `est.acc_ref_min_mps2` | f32 | m/s² | 0.5 | Use the GPS reference only while GPS shows at least this horizontal acceleration (and not during the post-clip boost) |
+| `est.bias_max` | f32 | rad/s | 0.1 | Clamp on the bias estimate |
+| `est.acc_gating` | bool | | true | Gravity fallback: down-weight accel when \|f\| is away from g |
+| `est.acc_gate` | f32 | | 0.15 | Accel weight 0 at \| \|f\| − g \| ≥ acc_gate·g, linear in between |
+| `est.acc_err_gating` | bool | | true | Gravity fallback: down-weight accel when the tilt error it implies is large (held bank while accelerating sideways) |
+| `est.acc_err_lo`, `est.acc_err_hi` | f32 | rad | 2°, 5° | Full weight below lo, zero above hi, linear in between (0.34 to 0.86 m/s² of sideways acceleration) |
+| `est.acc_err_hold_s` | f32 | s | 0.5 | A large error lasting this long is corrected at full weight anyway (no lockout without GPS) |
+| `est.mag_ref_n` | [f32;3] | G | WMM at home | Expected Earth field |
+| `est.mag_norm_gate` | f32 | | 0.15 | Reject mag if \| \|m\| − \|ref\| \| > gate·\|ref\| |
+| `est.mag_dip_gate` | f32 | rad | 10° | Reject mag if its dip differs from the reference by more |
+| `est.boost_kp`, `est.boost_s` | f32 | rad/s, s | 5, 2 | Tilt gain and duration after an IMU clip |
+| `est.clip_hold_s` | f32 | s | 1 | att_valid false this long after a clip |
+| `est.alt_omega` | f32 | rad/s | 1.5 | Baro + accel altitude filter bandwidth (gains 3ω, 3ω², ω³) |
+| `est.hor_tau_p`, `est.hor_tau_v` | f32 | s | 1.0, 0.5 | GPS position / velocity correction time constants |
+| `est.gps_delay_comp` | bool | | true | Correct at the fix time (ring buffer of past predictions) |
+| `est.gps_max_delay_s` | f32 | s | 0.25 | Older fixes applied without compensation (buffer is 256 ms) |
+| `est.mag_timeout_s`, `est.baro_timeout_s` | f32 | s | 0.5, 0.5 | |
+| `est.gps_vel_timeout_s`, `est.gps_pos_timeout_s` | f32 | s | 1.0, 2.0 | vel_valid / pos_valid drop after this long without a fix |
+| `est.att_std_*`, `est.pos_std_*`, `est.alt_std*` | f32 | | | Uncertainty heuristics (ICD-002) |
+| `est.og_*` | f32 | | | Landed-detector thresholds (placeholder) |
+| `est.home_source` | u8 | | 1 (sim) | 1: home from `est.home_*`; 0: first good 3D GPS fix |
+| `est.home_lat_rad`, `est.home_lon_rad`, `est.home_alt_m` | f64, f64, f32 | rad, m | | Home when home_source = 1 (alt above the ellipsoid) |
 
 ## SENSOR CALIBRATION (written by calibration routines)
 | Param | Type | Notes |
@@ -73,13 +133,46 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | Param | Type | Notes |
 |-------|------|-------|
 | `rc.protocol` | enum | CRSF, SBUS, ... |
-| `rc.map` | [u8;4+] | Which channel is roll/pitch/yaw/throttle/arm/mode |
-| `rc.rates` | struct | Stick-to-rate curves for acro (max rate, expo) |
+| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, RTL switch (0 = no RTL switch). Default [1..7]. Sim: `ml.rc_map` |
+| `rc.rates` | struct | Stick-to-rate curves for acro: `ml.acro_rate_max` [600, 600, 400] °/s and `ml.acro_expo` 0.4 per axis |
+
+## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)
+| Param | Default | Notes |
+|-------|---------|-------|
+| `mode_slots` | [2, 3, 4] | Mode for the mode switch low/mid/high (ANGLE, ALT_HOLD, POS_HOLD). Allowed: 1 ACRO, 2, 3, 4, 6 LAND, 8 AUTOTUNE (slot it to tune) |
+| `rc_deadband`, `rc_smooth_hz` | 0.02, 25 Hz | Stick deadband; two first-order stick low-passes |
+| `angle_max`, `yaw_rate_max`, `stick_expo`, `yaw_err_max` | 40°, 1.5 rad/s, 0.3, 0.5 rad | ANGLE tilt at full stick; yaw stick outside ACRO |
+| `hover_thrust`, `thr_max` | 0.154, 1.0 | Manual throttle curve 0 → 0, 0.5 → hover, 1 → max; also the hover estimate's start (= `pos.hover_thrust`) |
+| `thr_deadband`, `vel_max_up`, `vel_max_down`, `vel_max_xy`, `alt_tilt_max`, `hold_latch_vel` | 0.1, 3, 1.5, 5 m/s, 30°, 0.3 m/s | ALT_HOLD/POS_HOLD stick mapping and brake-then-hold |
+| `arm_thr_max`, `arm_tilt_max` | 0.05, 30° | Arming checks |
+| `disarm_thr`, `disarm_land_s`, `disarm_preflight_s` | 0.1, 2 s, 10 s | Auto-disarm |
+| `land_vz_max`, `land_vxy_max`, `land_rate_max`, `land_thr_frac`, `land_time_s` | 0.3 m/s, 0.5 m/s, 0.5 rad/s, 0.6, 1 s | Land detector |
+| `land_contact_s` | 0.2 s | Descent stalled this long: stop steering horizontally |
+| `takeoff_thr_frac`, `takeoff_climb_m`, `takeoff_vz` | 0.8, 0.3 m, 0.3 m/s | Takeoff detector |
+| `airmode` | 1 | FlightMode bit5 while airborne |
+| `land_speed`, `rtl_alt`, `rtl_direct_radius`, `rtl_arrive_radius`, `rtl_arrive_vel`, `rtl_settle_s` | 0.7 m/s, 15 m, 3 m, 1 m, 0.5 m/s, 2 s | LAND and RTL |
+| `fs_rc_timeout_s` | 0.5 s | RC bad this long = RC loss |
+| `batt_cells`, `batt_v_low`, `batt_v_crit`, `batt_tau_s`, `batt_time_s` | 6, 3.5, 3.3 V/cell, 1 s, 2 s | ICD-005 `batt.*`; low → RTL, critical → LAND |
+| `fence_radius`, `fence_alt` | 300 m (0 = off), 120 m | Geofence → RTL |
+| `hte_enable`, `hte_tau_s`, `hte_airborne_s`, `hte_acc_max`, `hte_tilt_max`, `hte_min`, `hte_max` | 1, 2 s, 1 s, 2 m/s², 30°, 0.077, 0.31 | Hover-thrust estimator |
+
+## AUTOTUNE (`at`, `models/fsw/autotune_params.m`; ICD-003 Autotune)
+| Param | Default | Notes |
+|-------|---------|-------|
+| `periods` | [333, 222, 154, 100, 62, 40, 25] | Samples per period at 1 kHz: 3, 4.5, 6.5, 10, 16, 25, 40 Hz |
+| `amp`, `amp_scale` | [0.06, 0.06, 0.2], [3, 2.2, 1.5, 1, 1, 1, 1] | Sine amplitude, normalized torque, per axis; multiplier per frequency (the loop cancels most of a low-frequency sine). Largest: 0.18 roll/pitch, 0.6 yaw |
+| `n_settle`, `n_half`, `n_gap`, `n_wait` | 300, 500, 500, 1000 | Samples: settling, each half of the sum window (both rounded up to whole periods), between axes, quiet flight before the start |
+| `stick_quiet`, `thr_quiet`, `rate_quiet`, `tilt_quiet` | 0.05, 0.12, 0.5 rad/s, 15° | Start conditions |
+| `stick_abort`, `rate_abort`, `tilt_abort` | 0.3, 6 rad/s, 35° | Abort conditions |
+| `u_min`, `spread_max`, `max_retries` | 2e-4, 0.2, 6 | Frequency point checks, retries per axis |
+| `tau_min`, `tau_max`, `td_max`, `fit_err_max` | 5 ms, 300 ms, 20 ms, 0.15 | Fit checks |
+| `use_d`, `fc_hz`, `pm_target`, `pm_min`, `gm_min_db`, `ki_ratio`, `gain_ratio` | [1, 1, 0], 15 Hz, 54°, 50°, 8 dB, [30, 30, 14], 5 | Gain design |
+| `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
 
 ## Rules
-- The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed except gains during autotune.
+- The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed: `fsw_autotune` publishes `RateGains`, and the parameter store commits them at disarm while `valid`.
 - Every parameter has default, min, max and units in a single source-of-truth table (later: one TOML/YAML file that generates the Rust struct, the Simulink init script and the ground-tool metadata).
 
 ## Open items
 - [ ] Format of the single source-of-truth parameter file and the generator for Rust + MATLAB.
-- [ ] Reference airframe for the plant model until the real frame is chosen.
+- [ ] Reference airframe for the plant model until the real frame is chosen. The vehicle is a 7" quad-X (2026-10-28). Placeholder set: `plant_params('7in')` and `propulsion_params('quad_x_7in')`: 1.0 kg on 6S, motors 0.11 m off each axis, inertia [7e-3, 7e-3, 13e-3] kg·m², kt 3.0e-6, kq 5.4e-8, omega_max 2300 rad/s, tau_motor 0.045 s. The defaults (and the examples in this ICD) are still the 5" set that models 1 to 5 were verified with; switch them, and refresh those tests' expected values, when the real frame is weighed and thrust-stand data exists.

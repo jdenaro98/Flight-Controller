@@ -4,7 +4,7 @@ Status: draft v0.1
 Producer: `fsw_estimator` (estimated) / `plant_6dof` (truth, sim only)
 Consumer: all controllers, `fsw_mode_logic`, telemetry, logger
 
-The same `VehicleState` bus is produced by the plant (truth) and the estimator. A variant switch in `harness_closed_loop` picks which one feeds the controllers, so M2 (truth) and M3 (estimated) differ by one switch.
+The same `VehicleState` bus is produced by the plant (truth) and the estimator. A variant in `harness_closed_loop` (`use_truth`, block `fsw_mil/state_source`) picks which one feeds mode logic and the controllers, so M2 (truth) and M3 (estimated) differ by one switch.
 
 ## VehicleState
 | Field | Type | Unit | Frame | Rate | Notes |
@@ -12,7 +12,7 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `t_us` | u64 | µs | | 1 kHz | Time of validity |
 | `q_nb` | [f32;4] | | N<-B | 1 kHz | Unit quaternion, scalar first |
 | `rate_b` | [f32;3] | rad/s | B | 1 kHz | Bias-corrected, filtered body rates |
-| `ang_accel_b` | [f32;3] | rad/s² | B | 1 kHz | Optional; filtered derivative, used for D-term/feed-forward and autotune |
+| `ang_accel_b` | [f32;3] | rad/s² | B | 1 kHz | Optional; filtered derivative, used for D-term/feed-forward and autotune. Stage-1 estimator outputs zeros (controllers differentiate `rate_b`) |
 | `accel_n` | [f32;3] | m/s² | N | 1 kHz | Kinematic acceleration (gravity removed) |
 | `vel_n` | [f32;3] | m/s | N | 1 kHz | |
 | `pos_n` | [f32;3] | m | N | 1 kHz | Relative to `home` |
@@ -25,6 +25,15 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `pos_std_m` | [f32;3] | m | N | | 1-sigma position uncertainty |
 | `on_ground` | bool | | | | Landed detector output |
 
+Stage-1 estimator (`models/fsw/fsw_estimator.slx`, `estimator_step.m`): `rate_b` = `gyro_b` − bias with no extra filtering (the IMU's AAF already filters it). `pos_n(3)` and `vel_n(3)` come from baro + accel and are relative to where the estimator started, assumed to be on the ground at home. GPS altitude is not used yet.
+
+Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_update.m`):
+- `att_std_rad` shrinks toward `est.att_std_min` (0.5°) while accel aiding is on, grows at 0.3°/s while it is gated off, and steps up 5° on an IMU clip. `att_valid` = initialized and `att_std_rad` < 10° and no clip in the last 1 s.
+- `pos_std_m` N/E: h_acc/√2 on each fix, then grows like dead reckoning with a 0.3 m/s² acceleration error. D: 0.3 m with baro, growing 0.5 m/s without.
+- `vel_valid` drops 1 s and `pos_valid` 2 s after the last fix (or when `pos_std_m` N/E exceeds 10 m); `alt_valid` 0.5 s after the last baro sample. These are set so the flags drop before the estimate is unusable.
+- `on_ground` is a placeholder: |f| within 0.5 m/s² of g, rates < 0.1 rad/s, climb rate < 0.3 m/s and within 2 m of the start altitude (baro drift), all for 1 s. Since 2026-10-30 `fsw_mode_logic` has its own land detector that knows the throttle and the commanded descent (ICD-003), and nothing reads `on_ground` any more.
+- Tilt reference: while GPS is fresh and shows a horizontal acceleration above 0.5 m/s², the attitude filter compares the velocity change over the last 1 s of fixes from GPS with the one from the IMU (rotated with the estimate), which stays right under sustained accelerations. Otherwise (not accelerating, no GPS, or just after an IMU clip) it uses gravity, down-weighting the accelerometer when |f| is away from g, and when the tilt error the gravity reference implies is over 2° (zero weight at 5°). A multirotor's accelerometer measures thrust, not gravity, so a held bank while accelerating sideways looks like a tilt error of the bank angle; |f| barely changes, so the norm gate misses it. An error that stays large for 0.5 s is corrected anyway (no lockout without GPS), and the post-clip boost bypasses the gate (2026-10-28, found by `fsw_attitude_ctrl` test 13).
+
 ## HomePosition (on arming / on demand)
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
@@ -32,6 +41,8 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `lat_rad`, `lon_rad` | f64 | rad | Origin of `N` |
 | `alt_m` | f32 | m | |
 | `valid` | bool | | |
+
+Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N` matches the plant's home); 0 = the first good 3D GPS fix (for the target once arming exists). `alt_m` is above the WGS-84 ellipsoid (ICD-000).
 
 ## Requirements (to verify in M3)
 - Tilt error < 2° (1σ) in hover with sensor noise and default biases; < 5° during aggressive maneuvers.
@@ -41,4 +52,5 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 
 ## Open items
 - [ ] Decide whether wind estimate lives here or in a separate message.
-- [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target.
+- [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target. The stage-1 complementary estimator runs entirely at 1 kHz, so one 1 kHz VehicleState is enough for now; revisit with the EKF (stage 2).
+- [x] VehicleState is single everywhere, including `plant_6dof`'s truth copy, so the truth/estimate switch is a plain switch.

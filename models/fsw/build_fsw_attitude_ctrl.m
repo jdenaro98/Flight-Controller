@@ -1,0 +1,140 @@
+%BUILD_FSW_ATTITUDE_CTRL Build fsw_attitude_ctrl.slx from scratch.
+%   Run this script from anywhere. It recreates the model in this folder with
+%   add_block/add_line/set_param so every block and connection is readable
+%   here, and any edit is made by changing this file and running it again.
+%
+%   Flight-software model, same rules as fsw_rate_ctrl but discrete 500 Hz
+%   (ICD-000): single precision, no dynamic memory, no persistent
+%   variables. The algorithm is plain MATLAB in att_ctrl_step.m (hand-ported
+%   to Rust as control::attitude); the model is a thin wrapper: one MATLAB
+%   Function block and one Unit Delay holding the only state, the uint32
+%   count of skipped steps. Code interface: reusable function, so harnesses
+%   can reference it.
+
+mdl = 'fsw_attitude_ctrl';
+fswDir = fileparts(mfilename('fullpath'));
+addpath(fileparts(fswDir));
+setup_model_paths();
+addpath(fswDir);
+
+define_buses();
+att = att_ctrl_params();
+assignin('base', 'att', att);
+att_ctrl_buses(att);
+
+if bdIsLoaded(mdl)
+    close_system(mdl, 0);
+end
+mdlFile = fullfile(fswDir, [mdl '.slx']);
+if isfile(mdlFile)
+    delete(mdlFile);
+end
+
+new_system(mdl);
+load_system(mdl);
+
+%% Solver, code interface, logging, callbacks
+target = 'grt.tlc';
+if license('test', 'RTW_Embedded_Coder')
+    target = 'ert.tlc';
+end
+set_param(mdl, ...
+    'SolverType', 'Fixed-step', ...
+    'Solver', 'FixedStepDiscrete', ...
+    'FixedStep', '2e-3', ...
+    'StopTime', '10', ...
+    'SystemTargetFile', target, ...
+    'CodeInterfacePackaging', 'Reusable function', ...
+    'DefaultParameterBehavior', 'Tunable', ...
+    'ProdHWDeviceType', 'ARM Compatible->ARM Cortex-M', ...
+    'InstructionSetExtensions', 'None', ...
+    'SaveTime', 'on', ...
+    'SaveOutput', 'on', ...
+    'OutputSaveName', 'yout', ...
+    'SaveFormat', 'Dataset', ...
+    'LimitDataPoints', 'off', ...
+    'ReturnWorkspaceOutputs', 'on');
+
+% models/ and models/fsw on the path, the buses, `att` and the
+% AttCtrlStatus bus in the base workspace.
+set_param(mdl, 'PostLoadFcn', strjoin({
+    'fswDir_ = fileparts(get_param(''fsw_attitude_ctrl'', ''FileName''));'
+    'addpath(fileparts(fswDir_)); addpath(fswDir_); clear fswDir_'
+    'setup_model_paths();'
+    'define_buses();'
+    'att = att_ctrl_params();'
+    'att_ctrl_buses(att);'
+    }, newline));
+set_param(mdl, 'InitFcn', strjoin({
+    'if ~exist(''AttitudeSetpoint'', ''var''), define_buses(); end'
+    'if ~exist(''att'', ''var''), att = att_ctrl_params(); end'
+    'if ~exist(''AttCtrlStatus'', ''var''), att_ctrl_buses(att); end'
+    }, newline));
+
+%% Root inports, all at 500 Hz
+inputs = {'att_sp', 'AttitudeSetpoint'; 'vehicle_state', 'VehicleState'
+          'flight_mode', 'FlightMode'};
+for k = 1:size(inputs, 1)
+    add_block('simulink/Sources/In1', [mdl '/' inputs{k, 1}], ...
+        'Position', [30 48 + 60*k 60 62 + 60*k], ...
+        'OutDataTypeStr', ['Bus: ' inputs{k, 2}], 'SampleTime', '2e-3');
+end
+
+%% State and step
+add_block('simulink/Discrete/Unit Delay', [mdl '/state'], ...
+    'Position', [180 330 220 370], 'InitialCondition', 'uint32(0)', ...
+    'SampleTime', '2e-3');
+
+blk = [mdl '/att_ctrl'];
+add_block('simulink/User-Defined Functions/MATLAB Function', blk, ...
+    'Position', [300 80 480 380]);
+chart = sfroot().find('-isa', 'Stateflow.EMChart', 'Path', blk);
+chart.Script = strjoin({
+    'function [rate_sp, status, n_next] = att_ctrl(sp, vs, mode, n, att)'
+    '% Tilt-priority attitude P step (att_ctrl_step.m). Skip counter in, out.'
+    '[n_next, rate_sp, status] = att_ctrl_step(n, sp, vs, mode, att);'
+    }, newline);
+types = {'sp', 'Bus: AttitudeSetpoint'; 'vs', 'Bus: VehicleState'
+         'mode', 'Bus: FlightMode'; 'n', 'uint32'; 'n_next', 'uint32'
+         'rate_sp', 'Bus: RateSetpoint'; 'status', 'Bus: AttCtrlStatus'};
+for k = 1:size(types, 1)
+    d = chart.find('-isa', 'Stateflow.Data', 'Name', types{k, 1});
+    d.DataType = types{k, 2};
+end
+d = chart.find('-isa', 'Stateflow.Data', 'Name', 'att');
+d.Scope = 'Parameter';
+
+%% Root outports (ICD-003)
+add_block('simulink/Sinks/Out1', [mdl '/rate_sp'], ...
+    'Position', [580 113 610 127], 'OutDataTypeStr', 'Bus: RateSetpoint');
+add_block('simulink/Sinks/Out1', [mdl '/status'], ...
+    'Position', [580 213 610 227], 'OutDataTypeStr', 'Bus: AttCtrlStatus');
+
+%% Wiring
+for k = 1:size(inputs, 1)
+    h = add_line(mdl, [inputs{k, 1} '/1'], sprintf('att_ctrl/%d', k), 'autorouting', 'smart');
+    set_param(h, 'Name', inputs{k, 1});
+end
+h = add_line(mdl, 'state/1', 'att_ctrl/4', 'autorouting', 'smart');
+set_param(h, 'Name', 'nonfinite_count');
+h = add_line(mdl, 'att_ctrl/3', 'state/1', 'autorouting', 'smart');
+set_param(h, 'Name', 'nonfinite_count_next');
+h = add_line(mdl, 'att_ctrl/1', 'rate_sp/1', 'autorouting', 'smart');
+set_param(h, 'Name', 'rate_sp');
+h = add_line(mdl, 'att_ctrl/2', 'status/1', 'autorouting', 'smart');
+set_param(h, 'Name', 'status');
+
+%% Notes on the canvas
+note = Simulink.Annotation(mdl, strjoin({
+    'fsw_attitude_ctrl: tilt-priority attitude P (generated by build_fsw_attitude_ctrl.m; edit the script, not the diagram)'
+    'FLIGHT SOFTWARE: 500 Hz discrete, single, no persistent/dynamic memory. Algorithm: att_ctrl_step.m (Rust port source, control::attitude).'
+    'In: ICD-003 AttitudeSetpoint, FlightMode; ICD-002 VehicleState. Out: ICD-003 RateSetpoint, AttCtrlStatus.'
+    'State: one Unit Delay (uint32 nonfinite_count). Parameters: att (att_ctrl_params.m, ICD-005 att.*).'
+    }, newline));
+note.Position = [30 420 900 500];
+note.HorizontalAlignment = 'left';
+
+%% Check and save
+set_param(mdl, 'SimulationCommand', 'update');
+save_system(mdl, mdlFile);
+fprintf('Saved %s (target %s)\n', mdlFile, target);

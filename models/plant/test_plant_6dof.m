@@ -209,24 +209,60 @@ classdef test_plant_6dof < matlab.unittest.TestCase
             tc.verifyLessThan(d6Final, 1e-4);
             tc.verifyLessThan(abs(m6c.max_rebound_m - m6f.max_rebound_m), 1e-3);
         end
+
+        function t9_kin_state_matches_truth(tc)
+            % kin_state is the integrator outputs, so it must equal the truth
+            % copies exactly while the vehicle moves on every axis.
+            veh = plant_params();
+            veh.pos0_n = [0; 0; -100];
+            veh.omega0_b = [0.3; -0.2; 0.5];
+            out = tc.simulate(veh, 2, [1; -0.5; -2], [1e-3; -2e-3; 5e-4]);
+            pairs = {'pos_n', 'pos_n'; 'vel_n', 'vel_n'; 'q_nb', 'q_nb'; 'omega_b', 'rate_b'};
+            for k = 1:size(pairs, 1)
+                tc.verifyEqual(out.kin.(pairs{k, 1}).Data, out.truth.(pairs{k, 2}).Data, ...
+                    sprintf('kin_state.%s', pairs{k, 1}));
+            end
+        end
+
+        function t10_drag_scales_with_density(tc)
+            % Same push as t7 in ISA air at 1000 m: drag scales by rho/rho_ref,
+            % so terminal speed rises by sqrt(rho_ref/rho).
+            veh = plant_params();
+            veh.pos0_n = [0; 0; -100];
+            F = 1;
+            rho = 1.111642500306;     % ISA 1000 m
+            out = tc.simulate(veh, 20, [F; 0; -veh.mass*tc.G0], zeros(3, 1), [], [], rho);
+            v = out.truth.vel_n.Data(end, :).';
+            vTerm = sqrt(F/(veh.drag_coeff(1)*rho/veh.rho_ref));
+            tc.record('t10_drag_rho', struct('rho', rho, 'final_vel_n', v, ...
+                'expected_terminal', vTerm, 'sea_level_terminal', sqrt(F/veh.drag_coeff(1)), ...
+                'rel_error', abs(v(1) - vTerm)/vTerm));
+
+            tc.verifyEqual(v(1), vTerm, 'RelTol', 1e-3);
+            tc.verifyEqual(v(2:3), [0; 0], 'AbsTol', 1e-9);
+        end
     end
 
     methods
-        function out = simulate(tc, veh, tStop, force_b, moment_b, g_n, stepSize)
+        function out = simulate(tc, veh, tStop, force_b, moment_b, g_n, stepSize, rho)
             %SIMULATE Run the model with constant inputs; return the outputs as
             %   timeseries: out.vstate.<field>, out.truth.<field>, out.euler_deg.
+            %   rho defaults to veh.rho_ref, where drag_coeff applies as is.
             if nargin < 6 || isempty(g_n)
                 g_n = [0; 0; tc.G0];
             end
-            if nargin < 7
+            if nargin < 7 || isempty(stepSize)
                 stepSize = 0.25e-3;
+            end
+            if nargin < 8
+                rho = veh.rho_ref;
             end
             tt = [0; tStop];
             wrench.force_b = constTs(tt, force_b);
             wrench.moment_b = constTs(tt, moment_b);
             env.g_n = constTs(tt, g_n);
             env.wind_n = constTs(tt, zeros(3, 1));
-            env.rho = constTs(tt, 1.225);
+            env.rho = constTs(tt, rho);
             env.pressure_pa = constTs(tt, 101325);
             env.temp_k = constTs(tt, 288.15);
             env.mag_n = constTs(tt, [0.2; 0; 0.4]);
@@ -245,6 +281,7 @@ classdef test_plant_6dof < matlab.unittest.TestCase
 
             out.vstate = so.yout.get('vehicle_state').Values;
             out.truth = so.yout.get('plant_truth').Values;
+            out.kin = so.yout.get('kin_state').Values;
             % euler_deg is a 3x1 signal, logged as 3x1xN; reshape to Nx3 like
             % the bus fields.
             e = so.yout.get('euler_deg').Values;

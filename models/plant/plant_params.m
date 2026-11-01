@@ -1,14 +1,31 @@
-function veh = plant_params()
+function veh = plant_params(airframe)
 %PLANT_PARAMS Default parameters for plant_6dof.
 %   veh = plant_params() returns the struct the model reads as the base
 %   workspace variable `veh`. Tests copy it, change fields, and pass it back
 %   with Simulink.SimulationInput/setVariable.
+%   veh = plant_params('7in') returns the 7" quad (the project's vehicle;
+%   placeholder mass and inertia until the frame is weighed). The default
+%   is still the 5" set that models 1 to 5 were verified with.
+if nargin < 1
+    airframe = '5in';
+end
 
-veh.mass = 0.65;                          % kg
-veh.inertia = diag([3e-3 3e-3 5e-3]);     % kg*m^2, body FRD, about the CG
+switch lower(airframe)
+    case '5in'
+        veh.mass = 0.65;                  % kg
+        veh.inertia = diag([3e-3 3e-3 5e-3]);   % kg*m^2, body FRD, about the CG
+    case '7in'
+        veh.mass = 1.0;                   % kg, 7" frame + 6S pack (placeholder)
+        veh.inertia = diag([7e-3 7e-3 13e-3]);  % kg*m^2 (placeholder)
+    otherwise
+        error('plant_params:airframe', 'Unknown airframe ''%s''.', airframe);
+end
 
-% Quadratic drag per body axis: F_drag_b = -drag_coeff .* v_rel_b .* |v_rel_b|
-veh.drag_coeff = [0.1; 0.1; 0.2];         % N/(m/s)^2
+% Quadratic drag per body axis, scaled by air density:
+%   F_drag_b = -(rho/rho_ref) * drag_coeff .* v_rel_b .* |v_rel_b|
+% drag_coeff is the sea-level value (at rho_ref).
+veh.drag_coeff = [0.1; 0.1; 0.2];         % N/(m/s)^2 at rho_ref
+veh.rho_ref = 1.225;                      % kg/m^3, ISA sea level
 
 % Ground plane z_n = 0 as a spring-damper: 30 Hz, critically damped for the
 % vehicle mass. Horizontal and angular damping only act while in contact so

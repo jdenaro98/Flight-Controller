@@ -12,7 +12,11 @@ Consumer: `plant_propulsion` (sim) / ESC output driver (target) / HIL link (boar
 | `num_motors` | u8 | | From vehicle config |
 | `armed` | bool | | Driver must output the protocol's disarmed value (DShot 0 / PWM min) when false, regardless of `motor` |
 
+In Simulink the bus is `ActuatorCommand` in `models/common/define_buses.m`, with `motor` as `single` exactly as the flight core produces it. `plant_propulsion` casts it to double at its input.
+
 `motor[i]` is a *thrust-linearized* command: allocation computes desired per-motor thrust, then applies the inverse thrust curve (ICD-005 `thrust_expo`) so that the ESC driver maps 0..1 linearly to its protocol range. The driver knows nothing about thrust; the flight core knows nothing about DShot.
+
+Exactly (`fsw_allocation`, `models/fsw/alloc_step.m`, 2026-10-30): the driver maps `motor` u to an ESC output u_esc = `idle` + (1 − `idle`)·u while armed (the table below), and the motor's thrust is thrust_norm = (1 − e)·u_esc + e·u_esc² of full thrust, with e = `prop.thrust_expo`. Allocation picks thrust_norm per motor within [`tn_min`, 1], where `tn_min` is the thrust at u = 0 (idle), and sends u = (x − `idle`)/(1 − `idle`) with x the root of (1 − e)·x + e·x² = thrust_norm. `plant_propulsion` implements the same driver map and curve (its own `plant_thrust_curve`), and the two agree to 1.2e-7 when e matches (`fsw_allocation` test 5).
 
 ## ActuatorFeedback (optional, 1 kHz, from bidirectional DShot / ESC telemetry)
 | Field | Type | Unit | Notes |
