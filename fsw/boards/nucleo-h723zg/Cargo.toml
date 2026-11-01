@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+fc-msgs = { workspace = true, features = ["defmt"] }
+fc-platform.workspace = true
 # No `memory-x`: memory.x is ours (stack in DTCM, DMA buffers in D2 SRAM).
 # Time driver pinned to TIM12 so TIM1/TIM8 stay free for motors.
 embassy-stm32 = { version = "0.6", features = ["stm32h723zg", "time-driver-tim12", "exti", "defmt", "unstable-pac"] }

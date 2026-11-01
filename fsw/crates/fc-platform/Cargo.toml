@@ -1,0 +1,15 @@
+[package]
+name = "fc-platform"
+description = "Runtime plumbing between drivers and the flight software: the topic bus. Uses embassy, but no chip"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fc-msgs.workspace = true
+embassy-sync = "0.8"
+
+[dev-dependencies]
+# A host critical section (std mutex), so the bus runs in host tests.
+critical-section = { version = "1", features = ["std"] }
+embassy-futures = "0.1"

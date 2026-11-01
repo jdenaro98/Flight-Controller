@@ -5,4 +5,17 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# defmt::Format on every message, for logging on the target.
+defmt = ["dep:defmt"]
+
 [dependencies]
+serde = { version = "1", default-features = false, features = ["derive"] }
+# Only for the MaxSize derive, which gives each message's worst-case encoded
+# size at compile time (link buffers in WP7). No encoding code is linked in
+# unless a crate calls postcard itself.
+postcard = { version = "1.1", default-features = false, features = ["experimental-derive"] }
+defmt = { version = "1", optional = true }
+
+[dev-dependencies]
+postcard = { version = "1.1", default-features = false, features = ["experimental-derive", "use-std"] }

@@ -1,4 +1,70 @@
 //! Message types defined by the ICDs in docs/icd/. Shared by the flight
 //! software, the SIL harness and ground tools, so it has no dependencies on
 //! hardware or on the rest of the workspace.
+//!
+//! Conventions come from ICD-000: SI units, body frame `B` (FRD) or NED `N`,
+//! `f32` in the flight core, `t_us` = microseconds since boot at the moment
+//! the data was **sampled**, and a `valid` flag on every sensor message that
+//! consumers must check. Field names and order match the ICD tables and the
+//! Simulink buses in `models/common/define_buses.m`.
+//!
+//! Every message derives `serde` (encoded with `postcard` on the engineering
+//! and HIL links) and postcard's `MaxSize`, so link code can size its buffers
+//! at compile time. With the `defmt` feature they also derive `defmt::Format`.
+//!
+//! Changing a field's type, order or meaning breaks the wire format: bump the
+//! ICD's major version and its `ICD_*_MAJOR` constant here in the same change.
 #![no_std]
+
+pub mod id;
+pub mod sensors;
+
+pub use postcard::experimental::max_size::MaxSize;
+pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
+
+/// Microseconds since boot (ICD-000). The embassy time driver ticks at 1 MHz,
+/// so on the target this is `Instant::as_micros()`.
+pub type TimeUs = u64;
+
+/// A 3-vector ordered x, y, z (ICD-000). The frame is in the field name.
+pub type Vec3 = [f32; 3];
+
+/// Major version of ICD-001 (sensor bus). Draft v0.1, so 0 until it is frozen.
+pub const ICD_001_MAJOR: u8 = 0;
+
+/// What every message carries for the topic bus and the links.
+///
+/// `ID` is unique across all ICDs (ranges in [`id`]); `ICD_MAJOR` goes in the
+/// link frame header so the PC tool and the HIL side reject a layout they
+/// don't know.
+pub trait Message:
+    Clone + serde::Serialize + serde::de::DeserializeOwned + MaxSize + Sized
+{
+    /// Link and log message ID, see [`id`].
+    const ID: u8;
+    /// Major version of the ICD that defines the message.
+    const ICD_MAJOR: u8;
+    /// Name as written in the ICD and the Simulink bus.
+    const NAME: &'static str;
+}
+
+macro_rules! impl_message {
+    ($($ty:ident => $id:expr, $major:expr;)*) => {
+        $(
+            impl Message for $ty {
+                const ID: u8 = $id;
+                const ICD_MAJOR: u8 = $major;
+                const NAME: &'static str = stringify!($ty);
+            }
+        )*
+    };
+}
+
+impl_message! {
+    ImuSample => id::IMU_SAMPLE, ICD_001_MAJOR;
+    MagSample => id::MAG_SAMPLE, ICD_001_MAJOR;
+    BaroSample => id::BARO_SAMPLE, ICD_001_MAJOR;
+    GpsFix => id::GPS_FIX, ICD_001_MAJOR;
+    RcInput => id::RC_INPUT, ICD_001_MAJOR;
+    BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
+}

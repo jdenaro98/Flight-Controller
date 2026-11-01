@@ -10,8 +10,10 @@
 //!   baro, telemetry and housekeeping.
 //!
 //! For now the tasks are smoke tests: a 1 kHz tick on the IMU executor that
-//! logs its worst lateness, a boot banner sent by DMA from the non-cacheable
-//! region over the ST-LINK VCP, and the LED blink.
+//! logs its worst lateness and publishes a placeholder `ImuSample` on the
+//! topic bus, a thread-mode subscriber that counts what arrives, a boot banner
+//! sent by DMA from the non-cacheable region over the ST-LINK VCP, and the LED
+//! blink.
 
 #![no_std]
 #![no_main]
@@ -27,9 +29,14 @@ use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartTx;
 use embassy_time::{Duration, Instant, Ticker, Timer};
+use fc_msgs::ImuSample;
+use fc_platform::Bus;
 use {defmt_rtt as _, panic_probe as _};
 
 static IMU_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
+
+/// The topic bus (FW-1 WP2). Drivers publish here, everything else subscribes.
+static BUS: Bus = Bus::new();
 
 // Must match board::IMU_EXECUTOR_IRQ.
 #[interrupt]
@@ -54,6 +61,7 @@ async fn main(spawner: Spawner) {
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
     imu_spawner.spawn(unwrap!(imu_tick()));
 
+    spawner.spawn(unwrap!(imu_monitor()));
     spawner.spawn(unwrap!(link_banner(board.link_tx)));
     spawner.spawn(unwrap!(blink(board.leds)));
 
@@ -62,8 +70,10 @@ async fn main(spawner: Spawner) {
     core::mem::forget((board.imu, board.gps, board.i2c1, board.spare));
 }
 
-/// Placeholder for the IMU path: a 1 kHz tick that reports how late it wakes.
-/// Checks the IMU executor and the TIM12 time driver together.
+/// Placeholder for the IMU path: a 1 kHz tick that reports how late it wakes
+/// and publishes a fake `ImuSample` (flat and still, `valid` false) so the bus
+/// carries traffic across executors. Checks the IMU executor and the TIM12
+/// time driver together. WP4 replaces it with the ICM-42688-P driver.
 #[embassy_executor::task]
 async fn imu_tick() {
     let period = Duration::from_hz(1000);
@@ -73,6 +83,12 @@ async fn imu_tick() {
     let mut n = 0u32;
     loop {
         ticker.next().await;
+        BUS.imu.publish(ImuSample {
+            t_us: expected.as_micros(),
+            accel_b: [0.0, 0.0, -9.81],
+            valid: false,
+            ..ImuSample::default()
+        });
         let late_us = Instant::now()
             .checked_duration_since(expected)
             .map_or(0, |d| d.as_micros());
@@ -83,6 +99,28 @@ async fn imu_tick() {
             info!("imu_tick: 1000 ticks, worst lateness {} us", worst_us);
             n = 0;
             worst_us = 0;
+        }
+    }
+}
+
+/// Thread-mode subscriber to the IMU topic: once a second, logs how many
+/// samples arrived and how many were overwritten before it read them. With
+/// nothing else running, missed should stay 0.
+#[embassy_executor::task]
+async fn imu_monitor() {
+    let mut imu = unwrap!(BUS.imu.subscribe());
+    let (mut got, mut missed) = (0u32, 0u32);
+    loop {
+        let update = imu.next().await;
+        got += 1;
+        missed += update.missed;
+        if got == 1000 {
+            info!(
+                "imu topic: 1000 received, {} missed, last t_us {}",
+                missed, update.msg.t_us
+            );
+            got = 0;
+            missed = 0;
         }
     }
 }

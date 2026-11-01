@@ -15,6 +15,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `models/` | Simulink (see [models/README.md](models/README.md)): `plant/` (vehicle, motors, environment), `sensors/` (sensor models), `fsw/` (flight-software algorithms: estimator, later controllers and mixer), `lib/` and `common/` (shared functions and buses), `test-vectors/` (exported data the Rust tests replay) |
 | `fsw/` | Rust flight software, one Cargo workspace |
 | `fsw/crates/fc-msgs` | Message types from the ICDs, shared by everything |
+| `fsw/crates/fc-platform` | Topic bus: drivers publish messages, the flight software, link and logger subscribe. Uses embassy but no chip |
 | `fsw/crates/fc-hal` | Traits a board must provide (IMU, GPS, motors, ...) |
 | `fsw/crates/fc-core` | Estimation, control, mixing, modes. No hardware access; runs on a laptop |
 | `fsw/crates/fc-drivers` | Sensor drivers on top of `embedded-hal`, portable across chips |
@@ -44,7 +45,8 @@ Versions, licenses and the full list of tools and dependencies are in
    cargo run --release
    ```
    The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, and
-   a 1 kHz timing check logs its worst lateness once a second. A banner also
+   a 1 kHz timing check logs its worst lateness once a second, and a topic-bus
+   check logs `imu topic: 1000 received, 0 missed` once a second. A banner also
    goes out over the ST-LINK virtual COM port at 921600 baud.
 
 ## Toolchain
