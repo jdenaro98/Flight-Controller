@@ -49,6 +49,9 @@ pub struct Recorder<S: Sink> {
     /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
     /// from the start of this recording, not from the board's boot.
     first_board_missed: Option<u32>,
+    /// A delimiter has been seen. Until then the bytes are the tail of a
+    /// frame sent before the recording started, so a failure isn't an error.
+    synced: bool,
 }
 
 impl<S: Sink> Recorder<S> {
@@ -65,12 +68,15 @@ impl<S: Sink> Recorder<S> {
             last_imu: None,
             last_status: None,
             first_board_missed: None,
+            synced: false,
         }
     }
 
     /// Process bytes as they arrive. `pc_s`: receive time, s since start.
     pub fn feed(&mut self, bytes: &[u8], pc_s: f64) -> io::Result<()> {
         for &b in bytes {
+            let joined_mid_frame = !self.synced;
+            self.synced |= b == 0;
             // Copy the frame out so `self` is free for handling it.
             let frame = match self.deframer.push(b) {
                 None => continue,
@@ -86,6 +92,7 @@ impl<S: Sink> Recorder<S> {
                     };
                     self.dispatch(&f, pc_s)?;
                 }
+                Err(_) if joined_mid_frame => {}
                 Err(Error::Overflow) => self.count(|s| s.overflows += 1),
                 Err(_) => self.count(|s| s.bad_frames += 1),
             }
@@ -338,6 +345,22 @@ mod tests {
         assert_eq!(r.board_imu_missed(), Some(2));
         assert_eq!(r.take_window(), t);
         assert_eq!(r.take_window(), Stats::default());
+    }
+
+    #[test]
+    fn partial_frame_at_start_is_not_an_error() {
+        let mut r = Recorder::new(MemSink::default(), 1000);
+        let f = frame(&imu(1000));
+        let mut s = f[f.len() / 2..].to_vec(); // joined mid-frame
+        s.extend(frame(&imu(2000)));
+        r.feed(&s, 0.0).unwrap();
+        assert_eq!(r.totals().bad_frames, 0);
+        assert_eq!(r.totals().frames["ImuSample"], 1);
+        // After that, a damaged frame does count.
+        let mut bad = frame(&imu(3000));
+        bad[2] ^= 0x01;
+        r.feed(&bad, 0.0).unwrap();
+        assert_eq!(r.totals().bad_frames, 1);
     }
 
     #[test]
