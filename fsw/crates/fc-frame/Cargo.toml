@@ -1,0 +1,20 @@
+[package]
+name = "fc-frame"
+description = "Frame format of the engineering and HIL links: COBS-delimited, ICD-versioned postcard messages with a CRC-16"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fc-msgs.workspace = true
+postcard = { version = "1.1", default-features = false }
+cobs = { version = "0.3", default-features = false }
+crc = "3"
+defmt = { version = "1", optional = true }
+
+[features]
+defmt = ["dep:defmt", "fc-msgs/defmt"]
+
+[dev-dependencies]
+cobs = { version = "0.3" }
+crc = "3"

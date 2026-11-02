@@ -17,8 +17,10 @@
 #![no_std]
 
 pub mod id;
+pub mod link;
 pub mod sensors;
 
+pub use link::LinkStatus;
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
 
@@ -31,6 +33,9 @@ pub type Vec3 = [f32; 3];
 
 /// Major version of ICD-001 (sensor bus). Draft v0.1, so 0 until it is frozen.
 pub const ICD_001_MAJOR: u8 = 0;
+
+/// Major version of ICD-007 (engineering link). Draft, so 0.
+pub const ICD_007_MAJOR: u8 = 0;
 
 /// What every message carries for the topic bus and the links.
 ///
@@ -67,4 +72,5 @@ impl_message! {
     GpsFix => id::GPS_FIX, ICD_001_MAJOR;
     RcInput => id::RC_INPUT, ICD_001_MAJOR;
     BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
+    LinkStatus => id::LINK_STATUS, ICD_007_MAJOR;
 }

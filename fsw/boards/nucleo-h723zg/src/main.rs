@@ -11,9 +11,10 @@
 //!
 //! For now the tasks are smoke tests: a 1 kHz tick on the IMU executor that
 //! logs its worst lateness and publishes a placeholder `ImuSample` on the
-//! topic bus, a thread-mode subscriber that counts what arrives, a boot banner
-//! sent by DMA from the non-cacheable region over the ST-LINK VCP, and the LED
-//! blink.
+//! topic bus, a thread-mode subscriber that counts what arrives, and the LED
+//! blink. The engineering link (FW-1 WP7) streams every `ImuSample` plus a
+//! 1 Hz `LinkStatus` over the ST-LINK VCP, by DMA from the non-cacheable
+//! region; `tools/fc-link` on the PC records it.
 
 #![no_std]
 #![no_main]
@@ -24,12 +25,13 @@ mod memory;
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
+use embassy_futures::select::{select, Either};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartTx;
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use fc_msgs::ImuSample;
+use fc_msgs::{ImuSample, LinkStatus, Message};
 use fc_platform::Bus;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -62,7 +64,7 @@ async fn main(spawner: Spawner) {
     imu_spawner.spawn(unwrap!(imu_tick()));
 
     spawner.spawn(unwrap!(imu_monitor()));
-    spawner.spawn(unwrap!(link_banner(board.link_tx)));
+    spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(blink(board.leds)));
 
     // Not used yet (WP4: imu, WP5/WP6: gps and i2c1). Forgotten rather than
@@ -125,22 +127,53 @@ async fn imu_monitor() {
     }
 }
 
-/// Sends one line over the ST-LINK VCP by DMA from `.dma_buffers`, proving
-/// the DMA region, MPU and USART3 path end to end. Watch it with any serial
-/// terminal at 921600 baud.
+/// Engineering link (FW-1 WP7, ICD-007): every `ImuSample` from the bus and
+/// a `LinkStatus` once a second, framed by `fc-frame` and sent over the
+/// ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
+///
+/// One frame is in flight at a time. If the UART is still busy when the next
+/// IMU sample arrives, the bus keeps only the newest and the skipped ones are
+/// counted in `LinkStatus::imu_missed`.
 #[embassy_executor::task]
-async fn link_banner(mut tx: UartTx<'static, Async>) {
-    const MSG: &[u8] = b"NUCLEO-H723ZG: link up, DMA from D2 SRAM\r\n";
-    let buf = memory::dma_buffer!([u8; MSG.len()] = [0; MSG.len()]);
-    buf.copy_from_slice(MSG);
-    // write() returns when DMA has handed the last byte to the USART FIFO;
-    // flushing waits for it to leave the wire. Without it, dropping `tx` at
-    // the end of the task shuts USART3 down mid-banner. The async flush()
-    // waits on the USART interrupt, which a TX-only UartTx doesn't bind, so it
-    // never returns; the blocking one spins for at most ~200 us here.
-    match tx.write(buf).await.and_then(|()| tx.blocking_flush()) {
-        Ok(()) => info!("link banner sent"),
-        Err(e) => defmt::warn!("link banner failed: {}", e),
+async fn link(mut tx: UartTx<'static, Async>) {
+    const N: usize = fc_frame::MAX_WIRE_LEN;
+    let buf = memory::dma_buffer!([u8; N] = [0; N]);
+    let mut imu = unwrap!(BUS.imu.subscribe());
+    let mut status_tick = Ticker::every(Duration::from_secs(1));
+    let mut status = LinkStatus::default();
+
+    loop {
+        match select(imu.next(), status_tick.next()).await {
+            Either::First(update) => {
+                status.imu_missed = status.imu_missed.wrapping_add(update.missed);
+                send(&mut tx, buf, &update.msg, &mut status).await;
+            }
+            Either::Second(()) => {
+                let msg = LinkStatus {
+                    t_us: Instant::now().as_micros(),
+                    ..status
+                };
+                send(&mut tx, buf, &msg, &mut status).await;
+            }
+        }
+    }
+}
+
+/// Encode and send one frame, counting the outcome in `status`.
+async fn send<M: Message>(
+    tx: &mut UartTx<'static, Async>,
+    buf: &mut [u8],
+    msg: &M,
+    status: &mut LinkStatus,
+) {
+    let sent = match fc_frame::encode(msg, buf) {
+        Ok(n) => tx.write(&buf[..n]).await.is_ok(),
+        Err(_) => false,
+    };
+    if sent {
+        status.frames_sent = status.frames_sent.wrapping_add(1);
+    } else {
+        status.tx_errors = status.tx_errors.wrapping_add(1);
     }
 }
 

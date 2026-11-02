@@ -1,0 +1,23 @@
+[package]
+name = "fc-link"
+description = "Records the flight controller's engineering link (ICD-007) to CSV files for MATLAB"
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: a host tool, built with the host's default target, not
+# the firmware's. Shares the message and frame crates with the firmware.
+[workspace]
+
+[dependencies]
+fc-msgs = { path = "../../fsw/crates/fc-msgs" }
+fc-frame = { path = "../../fsw/crates/fc-frame" }
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = "3.4"
+# No libudev: nothing to install on Linux. Port auto-detection by USB ID then
+# only works on macOS and Windows; name the port with --port on Linux.
+serialport = { version = "4.7", default-features = false }
+
+[profile.release]
+debug = 1

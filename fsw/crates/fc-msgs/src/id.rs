@@ -28,3 +28,5 @@ pub const GPS_FIX: u8 = 0x04;
 pub const RC_INPUT: u8 = 0x05;
 /// Defined in ICD-001 but numbered with power, where `EscTelemetry` will join it.
 pub const BATTERY_STATUS: u8 = 0x40;
+/// Engineering link health (ICD-007).
+pub const LINK_STATUS: u8 = 0xF0;

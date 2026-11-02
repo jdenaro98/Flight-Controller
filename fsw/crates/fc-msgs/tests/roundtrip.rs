@@ -2,7 +2,8 @@
 //! `POSTCARD_MAX_SIZE`, and has a unique ID in the right range.
 
 use fc_msgs::{
-    id, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, MaxSize, Message, RcInput,
+    id, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, LinkStatus, MagSample, MaxSize,
+    Message, RcInput,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -123,6 +124,16 @@ fn battery_status_nan_current_survives() {
 }
 
 #[test]
+fn link_status_roundtrip() {
+    roundtrip(&LinkStatus {
+        t_us: 3_000_000,
+        frames_sent: u32::MAX,
+        imu_missed: 12,
+        tx_errors: 0,
+    });
+}
+
+#[test]
 fn truncated_frame_is_an_error_not_a_panic() {
     let bytes = postcard::to_allocvec(&imu()).unwrap();
     for len in 0..bytes.len() {
@@ -176,6 +187,7 @@ fn ids_unique_and_in_their_ranges() {
         }
     }
     assert!(id::POWER.contains(&BatteryStatus::ID));
+    assert!(id::LINK.contains(&LinkStatus::ID));
     assert_eq!(ImuSample::NAME, "ImuSample");
 }
 
