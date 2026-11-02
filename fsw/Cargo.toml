@@ -7,6 +7,7 @@ members = [
     "crates/fc-drivers",
     "crates/fc-params",
     "crates/fc-platform",
+    "crates/fc-frame",
     "sil",
     "boards/nucleo-h723zg",
 ]
@@ -20,6 +21,7 @@ default-members = [
     "crates/fc-drivers",
     "crates/fc-params",
     "crates/fc-platform",
+    "crates/fc-frame",
     "sil",
 ]
 
@@ -35,6 +37,7 @@ fc-core = { path = "crates/fc-core" }
 fc-drivers = { path = "crates/fc-drivers" }
 fc-params = { path = "crates/fc-params" }
 fc-platform = { path = "crates/fc-platform" }
+fc-frame = { path = "crates/fc-frame" }
 
 [profile.dev]
 # Unoptimized embedded Rust is very slow and large; keep debug info but optimize.

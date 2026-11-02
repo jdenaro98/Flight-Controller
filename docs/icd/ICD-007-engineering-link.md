@@ -1,0 +1,75 @@
+# ICD-007 Engineering Link
+
+Status: draft v0.1 (2026-11-02). Major version 0 (`fc_msgs::ICD_007_MAJOR`).
+Producer: firmware `link` task (`fsw/boards/nucleo-h723zg/src/main.rs`)
+Consumer: `tools/fc-link` (PC recorder), later the HIL link (M6)
+Code: `fsw/crates/fc-frame` (framing), `fsw/crates/fc-msgs` (messages)
+
+The board-to-PC data stream for bench work: sensor logs for Simulink and timing checks. It is **not** the ground-station protocol; that will be MAVLink. defmt over RTT stays the debug log.
+
+## Physical layer
+| Item | Value |
+|---|---|
+| Port | USART3 TX (PD8) → ST-LINK V3 virtual COM port, the same USB cable as flashing |
+| Format | 921600 baud, 8N1, no flow control (`board::LINK_BAUD`) |
+| Direction | Board → PC only for now. PC → board (commands, HIL) is added in M6 |
+
+## Frame
+```
+COBS( msg_id u8 | icd_major u8 | payload | crc16 u16 LE ) 0x00
+```
+| Field | Notes |
+|---|---|
+| `msg_id` | `fc_msgs::id`. Ranges: 0x01-0x1F sensors (ICD-001), 0x20-0x2F state/control (ICD-002/003), 0x30-0x3F actuators (ICD-004), 0x40-0x4F power/ESC, 0x50-0x5F navigation, 0x60-0x6F system, 0xF0-0xFF link control. 0x00 is never used |
+| `icd_major` | Major version of the ICD that defines the message. A receiver drops a frame whose version it doesn't know instead of misreading it |
+| `payload` | The message encoded with [postcard](https://postcard.jamesmunns.com/wire-format) v1: fields in ICD order, integers as varints (`u16`/`u32`/`u64`), `f32`/`f64` as little-endian IEEE 754, `bool` as one byte, arrays without a length prefix |
+| `crc16` | CRC-16/IBM-3740 (CCITT-FALSE): poly 0x1021, init 0xFFFF, no reflection, no final XOR. Check value for `"123456789"` is 0x29B1. Covers `msg_id`, `icd_major` and `payload` |
+| COBS | Consistent Overhead Byte Stuffing over the whole raw frame, so the only `0x00` on the wire is the delimiter after each frame. A receiver that joins mid-stream or loses a byte resynchronises at the next `0x00` |
+
+Worst-case frame sizes on the wire (delimiter included), from `fc_frame::frame_len`:
+
+| Message | Bytes | At its rate |
+|---|---|---|
+| `ImuSample` | 61 (typically 53) | 61 kB/s at 1 kHz: **66 %** of 921600 baud |
+| `GpsFix` | 63 | 0.6 kB/s at 10 Hz |
+| `RcInput` | 83 | largest frame (`fc_frame::MAX_WIRE_LEN`) |
+| `LinkStatus` | 31 | 1 Hz |
+
+The IMU stream alone takes two thirds of the link. Before adding mag, baro and GPS at full rate, check the total; if it passes ~80 %, raise the baud rate (the ST-LINK V3 VCP goes higher; both ends must change together) or move to USB CDC (M6 plan).
+
+Example, the `LinkStatus { t_us: 1000000, frames_sent: 1000, imu_missed: 0, tx_errors: 0 }` frame:
+```
+raw:  F0 00 C0 84 3D E8 07 00 00 A2 01
+wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
+```
+`fc-frame`'s `golden_frame` test pins this.
+
+## What the firmware sends
+| Message | ID | Rate | Notes |
+|---|---|---|---|
+| `ImuSample` | 0x01 | every sample on the bus (1 kHz) | ICD-001. FW-1 WP7 sends a placeholder (`valid` false) until the WP4 driver exists |
+| `LinkStatus` | 0xF0 | 1 Hz | Below |
+| Other ICD-001 messages | | as their drivers publish them | Added to the `link` task as WP5, WP6 and WP6b land |
+
+One frame is in flight at a time. If the UART is still busy when a newer IMU sample is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed`.
+
+## LinkStatus (1 Hz)
+| Field | Type | Unit | Notes |
+|---|---|---|---|
+| `t_us` | u64 | µs | Board time when sent |
+| `frames_sent` | u32 | count | Since boot, wraps. Excludes this frame |
+| `imu_missed` | u32 | count | `ImuSample`s published but not sent (link busy). Since boot, wraps |
+| `tx_errors` | u32 | count | Frames that failed to encode or to send. Since boot, wraps |
+
+## Drop accounting
+Three counters together show where samples go missing, which is what FW-1 "Done when" item 1 (zero dropped IMU samples over 10 minutes) needs:
+
+| Where | Counted by | How |
+|---|---|---|
+| Board: link too slow | board, `LinkStatus.imu_missed` | Topic-bus missed count |
+| Wire: corrupted bytes | `fc-link`, "bad frames" | COBS, length or CRC failure |
+| Anywhere | `fc-link`, "IMU gaps" | Steps in `ImuSample.t_us` longer than one period (rounded, so jitter isn't a gap) |
+
+## Open items
+- [ ] PC → board direction (HIL in M6, maybe parameter upload).
+- [ ] Measure the real ST-LINK VCP throughput and pick the final baud rate when more sensors stream.

@@ -35,9 +35,10 @@ as locked in `fsw/Cargo.lock`:
 | `defmt` | 1.2.0 | Compact logging | MIT OR Apache-2.0 |
 | `defmt-rtt` | 1.3.1 | Sends defmt logs over the debug probe | MIT OR Apache-2.0 |
 | `panic-probe` | 1.0.0 | Panic handler that reports over the probe | MIT OR Apache-2.0 |
-| `fc-msgs`, `fc-platform` | workspace | ICD message types and the topic bus (below) | MIT OR Apache-2.0 |
+| `embassy-futures` | 0.1.2 | `select` in the link task | MIT OR Apache-2.0 |
+| `fc-msgs`, `fc-platform`, `fc-frame` | workspace | ICD message types, the topic bus and the link frame (below) | MIT OR Apache-2.0 |
 
-Including transitive dependencies, the firmware pulls in 102 crates. All of
+Including transitive dependencies, the firmware pulls in 104 crates. All of
 them are under permissive licenses: MIT, Apache-2.0, Unlicense OR MIT, and one
 with Unicode-3.0 data. To re-check after a change:
 
@@ -56,9 +57,28 @@ These crates build for both the host and the firmware (all `no_std`):
 | `postcard` (`experimental-derive` only) | `fc-msgs` | 1.1.3 | Compact wire format for the engineering and HIL links; `MaxSize` gives each message's worst-case encoded size | MIT OR Apache-2.0 |
 | `defmt` (optional, `defmt` feature) | `fc-msgs` | 1.2.0 | `defmt::Format` on messages for target logging | MIT OR Apache-2.0 |
 | `embassy-sync` | `fc-platform` | 0.8.0 | `Watch`, the latest-value channel under each topic | MIT OR Apache-2.0 |
+| `cobs` | `fc-frame` | 0.3.0 | COBS framing (same version postcard uses) | MIT OR Apache-2.0 |
+| `crc` (+ `crc-catalog`) | `fc-frame` | 3.4.0 (2.5.0) | CRC-16/IBM-3740, table-driven (512 B of flash) | MIT OR Apache-2.0 |
 
 Test-only: `postcard` with `use-std` (`fc-msgs`), `critical-section` with
 `std` and `embassy-futures` 0.1.2 (`fc-platform`).
 
 `fc-hal`, `fc-core`, `fc-drivers`, `fc-params` and `sil` have no external
 dependencies yet. `fc-core` must stay free of embassy.
+
+## PC tool dependencies
+
+`tools/fc-link` is its own Cargo workspace (host target, its own
+`Cargo.lock`) and reuses `fc-msgs` and `fc-frame` by path. Direct
+dependencies:
+
+| Crate | Version | Purpose | License |
+|---|---|---|---|
+| `serialport` (no `libudev`) | 4.10.1 | Opens the ST-LINK virtual COM port, finds it by USB vendor ID | MPL-2.0 |
+| `clap` (`derive`) | 4.6.7 | Command-line arguments | MIT OR Apache-2.0 |
+| `ctrlc` | 3.5.2 | Flush the CSV files on Ctrl-C | MIT OR Apache-2.0 |
+
+61 crates in total. All permissive except `serialport` itself: MPL-2.0 is
+file-level copyleft, so only changes to serialport's own files would have to
+be shared. Using it unmodified in a tool carries no obligation. Nothing in it
+ends up in the firmware.

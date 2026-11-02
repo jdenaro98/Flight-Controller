@@ -16,6 +16,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/` | Rust flight software, one Cargo workspace |
 | `fsw/crates/fc-msgs` | Message types from the ICDs, shared by everything |
 | `fsw/crates/fc-platform` | Topic bus: drivers publish messages, the flight software, link and logger subscribe. Uses embassy but no chip |
+| `fsw/crates/fc-frame` | Frame format of the engineering/HIL link (ICD-007): COBS, postcard, CRC-16 |
 | `fsw/crates/fc-hal` | Traits a board must provide (IMU, GPS, motors, ...) |
 | `fsw/crates/fc-core` | Estimation, control, mixing, modes. No hardware access; runs on a laptop |
 | `fsw/crates/fc-drivers` | Sensor drivers on top of `embedded-hal`, portable across chips |
@@ -23,7 +24,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
 | `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |
 | `hw/<board>` | CubeMX `.ioc` used to plan pins and clocks. Code generation is not used |
-| `tools/` | Ground-side tools: parameter upload, log parsing, ... |
+| `tools/` | Ground-side tools. `tools/fc-link`: records the engineering link to CSV for MATLAB |
 
 ## Getting started
 
@@ -46,8 +47,19 @@ Versions, licenses and the full list of tools and dependencies are in
    ```
    The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, and
    a 1 kHz timing check logs its worst lateness once a second, and a topic-bus
-   check logs `imu topic: 1000 received, 0 missed` once a second. A banner also
-   goes out over the ST-LINK virtual COM port at 921600 baud.
+   check logs `imu topic: 1000 received, 0 missed` once a second. The
+   engineering link streams over the ST-LINK virtual COM port at 921600 baud.
+5. Record the engineering link (leave step 4 running, or reset the board
+   after stopping it; the link doesn't need the debugger):
+   ```sh
+   cd tools/fc-link
+   cargo run --release -- --duration 600 --raw
+   ```
+   It finds the ST-LINK port by itself on macOS and Windows (on Linux pass
+   `--port /dev/ttyACM0`; `--list` shows the ports), prints link health once a
+   second and writes `imu.csv`, `link_status.csv`, ... to `logs/run-<time>/`.
+   In MATLAB: `T = readtable("logs/run-.../imu.csv");`. The format is in
+   [ICD-007](docs/icd/ICD-007-engineering-link.md).
 
 ## Toolchain
 
