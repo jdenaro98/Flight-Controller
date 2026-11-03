@@ -206,6 +206,15 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
             if m.valid { "" } else { " (invalid)" }
         );
     }
+    if let Some(b) = &rec.last_baro {
+        let n = w.frames.get("BaroSample").copied().unwrap_or(0);
+        line += &format!(
+            "  baro {n:2}/s {:.1} Pa {:.2} C{}",
+            b.pressure_pa,
+            b.temp_c,
+            if b.valid { "" } else { " (invalid)" }
+        );
+    }
     if w.icd_mismatches > 0 {
         line += "  ICD VERSION MISMATCH: rebuild fc-link from the firmware's commit";
     }
