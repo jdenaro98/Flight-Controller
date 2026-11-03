@@ -47,6 +47,7 @@ pub struct Recorder<S: Sink> {
     pub last_imu: Option<ImuSample>,
     pub last_status: Option<LinkStatus>,
     pub last_gps: Option<GpsFix>,
+    pub last_mag: Option<MagSample>,
     /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
     /// from the start of this recording, not from the board's boot.
     first_board_missed: Option<u32>,
@@ -69,6 +70,7 @@ impl<S: Sink> Recorder<S> {
             last_imu: None,
             last_status: None,
             last_gps: None,
+            last_mag: None,
             first_board_missed: None,
             synced: false,
         }
@@ -128,7 +130,11 @@ impl<S: Sink> Recorder<S> {
                     self.last_status = Some(m);
                 }
             }
-            MagSample::ID => drop(self.record::<MagSample>(f, pc_s)?),
+            MagSample::ID => {
+                if let Some(m) = self.record::<MagSample>(f, pc_s)? {
+                    self.last_mag = Some(m);
+                }
+            }
             BaroSample::ID => drop(self.record::<BaroSample>(f, pc_s)?),
             GpsFix::ID => {
                 if let Some(m) = self.record::<GpsFix>(f, pc_s)? {

@@ -50,7 +50,8 @@ wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
 | `ImuSample` | 0x01 | every sample on the bus (1 kHz) | ICD-001. FW-1 WP7 sends a placeholder (`valid` false) until the WP4 driver exists |
 | `LinkStatus` | 0xF0 | 1 Hz | Below |
 | `GpsFix` | 0x04 | every fix on the bus (10 Hz) | ICD-001. From FW-1 WP5 |
-| Other ICD-001 messages | | as their drivers publish them | Added to the `link` task as WP6 and WP6b land |
+| `MagSample` | 0x02 | every sample on the bus (100 Hz) | ICD-001. From FW-1 WP6 |
+| Other ICD-001 messages | | as their drivers publish them | `BaroSample` is added to the `link` task when WP6b lands |
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed`.
 

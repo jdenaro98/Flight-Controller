@@ -26,6 +26,7 @@
 //! Do not use: PA1, PA2, PA7, PC1, PC4, PC5, PG11, PG13, PB13 (Ethernet RMII),
 //! PC13 (user button), PA9/PA10 (USB VBUS/ID), PB3 (SWO), PH0/PH1 (HSE).
 
+use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
 use embassy_stm32::i2c::{self, I2c};
@@ -35,6 +36,8 @@ use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::usart::{self, Uart, UartTx};
 use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
 
 /// SPI1 clock for the ICM-42688-P (max 24 MHz). SPI1's kernel clock is PLL1_Q
 /// = 130 MHz, and 130 / 8 = 16.25 MHz exactly, so the prescaler is /8 whichever
@@ -81,8 +84,29 @@ pub const IMU_ROT: fc_hal::Rotation = fc_hal::Rotation::Roll180;
 /// Moves to fc-params in M7.
 pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
 
+/// How the compass sits relative to the body (ICD-005 `board.mag_rot`, `R_B_S`
+/// for mag instance 0). The QMC5883L is on the GPS mast, so this is relative to
+/// the body, not the board. Change this, not the driver, if the GPS module is
+/// mounted differently.
+///
+/// Bench 2026-11-03 (WS-M181 flat, antenna up, arrow = nose): with the hard-iron
+/// offset (~0.36 G in the chip's x-y plane) taken out using the north, east and
+/// south headings, the horizontal field points along the chip's −x when the
+/// arrow points north and turns the right way (no mirror) for east. The chip's
+/// z already points down. So the chip's x and y point backward and left:
+/// yaw 180°.
+pub const MAG_ROT: fc_hal::Rotation = fc_hal::Rotation::Yaw180;
+
 /// The vector the IMU executor runs on. Any vector whose peripheral is unused works.
 pub const IMU_EXECUTOR_IRQ: interrupt::Interrupt = interrupt::CEC;
+
+/// I2C1 as the board hands it out.
+pub type I2c1 = I2c<'static, Async, i2c::Master>;
+/// I2C1 behind an async mutex, so the compass (WP6) and the baro (WP6b) each
+/// get their own [`I2c1Device`]. A transfer holds the lock until it finishes.
+pub type I2c1Bus = Mutex<CriticalSectionRawMutex, I2c1>;
+/// One device's handle on [`I2c1Bus`]; implements `embedded_hal_async::i2c::I2c`.
+pub type I2c1Device = I2cDevice<'static, CriticalSectionRawMutex, I2c1>;
 
 bind_interrupts!(pub struct Irqs {
     EXTI15_10 => exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
@@ -228,7 +252,8 @@ pub struct Board {
     pub imu: ImuBus,
     pub gps: GpsPort,
     /// Shared by the QMC5883 compass (0x0D or 0x2C) and the BMP388 (0x76 or 0x77).
-    pub i2c1: I2c<'static, Async, i2c::Master>,
+    /// Wrap it in an [`I2c1Bus`] to share it.
+    pub i2c1: I2c1,
     /// Engineering link out over the ST-LINK VCP. TX only for now.
     pub link_tx: UartTx<'static, Async>,
     pub spare: Spare,
@@ -278,6 +303,8 @@ impl Board {
         i2c_cfg.frequency = Hertz(I2C1_HZ);
         i2c_cfg.scl_pullup = false;
         i2c_cfg.sda_pullup = false;
+        // A stuck bus or missing device fails in ms instead of the 1 s default.
+        i2c_cfg.timeout = embassy_time::Duration::from_millis(10);
         let i2c1 = I2c::new(p.I2C1, p.PB8, p.PB9, p.DMA1_CH5, p.DMA1_CH6, Irqs, i2c_cfg);
 
         let mut link_cfg = usart::Config::default();

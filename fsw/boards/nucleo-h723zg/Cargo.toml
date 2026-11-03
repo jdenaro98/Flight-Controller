@@ -14,6 +14,9 @@ embassy-futures = "0.1"
 fc-hal = { workspace = true, features = ["defmt"] }
 fc-drivers = { workspace = true, features = ["defmt"] }
 embedded-hal-bus = { version = "0.3", features = ["async"] }
+# Shared I2C1 (compass + baro) behind an async mutex.
+embassy-embedded-hal = "0.6"
+embassy-sync = "0.8"
 # No `memory-x`: memory.x is ours (stack in DTCM, DMA buffers in D2 SRAM).
 # Time driver pinned to TIM12 so TIM1/TIM8 stay free for motors.
 embassy-stm32 = { version = "0.6", features = ["stm32h723zg", "time-driver-tim12", "exti", "defmt", "unstable-pac"] }
