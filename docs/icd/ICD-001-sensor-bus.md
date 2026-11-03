@@ -88,7 +88,7 @@ Transport delay is the time from the sample time `t_us` to the message being pub
 | Sensor | Part | Notes |
 |--------|------|-------|
 | IMU | TDK ICM-42688-P (Teyleten breakout) | FW-1 Stage A (`fc_drivers::icm42688`, 2026-11-03): 1 kHz ODR, ±2000 dps, ±16 g, INT1 data-ready, one 14-byte SPI burst per sample, chip AAF and UI filter at reset settings. Raw -32768 = no data (`valid` false); ±32767 counts as clipped. Stage B: 8 kHz FIFO, 8:1 averaging in the driver |
-| Mag | QMC5883 on the GPS module | L or P variant not known yet; modeled as QMC5883L (±8 G, 3000 LSB/G), 100 Hz. Mounted on the GPS mast, so its rotation is relative to the body |
+| Mag | QMC5883L on the GPS module (0x0D, chip ID 0xFF, bench 2026-10-30) | FW-1 WP6 (`fc_drivers::qmc5883l`, 2026-11-03): I2C1 at 400 kHz shared with the BMP388, continuous 100 Hz, ±8 G (3000 LSB/G), OSR 512. Polled at 200 Hz and published on each new sample (DRDY), so `t_us` lags the measurement by up to 5 ms. An axis overflow (OVL) makes the sample invalid. Raw, uncalibrated until M7. Mounted on the GPS mast, so its rotation (`board.mag_rot`) is relative to the body |
 | Baro | Bosch BMP388 | Ordered. 50 Hz, pressure ×8 oversampling + IIR (drone setting). I2C or SPI per the board pin plan |
 | GPS | Walksnail WS-M181 (u-blox M10) | FW-1 WP5 (`fc_drivers::ubx`, 2026-11-03): USART2 at 115200, baud found at boot, configured to RAM every boot with CFG-VALSET: UBX only, NAV-PVT 10 Hz, dynamic model airborne <4g, GPS + Galileo + BeiDou (GLONASS off for 10 Hz). `valid` needs gnssFixOK, at least 2D and valid lat/lon. `t_us` is the receive time of the frame (~100 ms latency); PPS (PE10) is logged, not yet used for alignment |
 

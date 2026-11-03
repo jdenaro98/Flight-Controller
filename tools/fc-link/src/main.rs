@@ -194,6 +194,18 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
             if g.valid { "" } else { " (no fix)" }
         );
     }
+    if let Some(m) = &rec.last_mag {
+        let n = w.frames.get("MagSample").copied().unwrap_or(0);
+        let f = m.field_b;
+        let norm = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        line += &format!(
+            "  mag {n:3}/s [{:5.2} {:5.2} {:5.2}] |B| {norm:.2} G{}",
+            f[0],
+            f[1],
+            f[2],
+            if m.valid { "" } else { " (invalid)" }
+        );
+    }
     if w.icd_mismatches > 0 {
         line += "  ICD VERSION MISMATCH: rebuild fc-link from the firmware's commit";
     }
