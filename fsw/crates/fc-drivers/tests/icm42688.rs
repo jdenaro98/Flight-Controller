@@ -7,8 +7,9 @@ use embedded_hal_mock::eh1::delay::{CheckedDelay, NoopDelay, Transaction as D};
 use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as T};
 use fc_drivers::gyro_bias::GyroBias;
 use fc_drivers::icm42688::{
-    reg, to_sample, Error, Icm42688, Raw, ACCEL_LSB_PER_G, BUF_LEN, CONFIG, G0, GYRO_LSB_PER_DPS,
-    PWR_MGMT0_LN, WHO_AM_I_VALUE,
+    decimate, reg, to_sample, Error, FifoPacket, Icm42688, Raw, ACCEL_LSB_PER_G, BUF_LEN, CONFIG,
+    CONFIG_FIFO, DECIMATION, FIFO_FLUSH, FIFO_PACKET_LEN, FIFO_STREAM, G0, GYRO_LSB_PER_DPS,
+    MAX_FIFO_PACKETS, PWR_MGMT0_LN, WHO_AM_I_VALUE,
 };
 use fc_hal::rotation::sensor_to_body;
 use fc_hal::{Mat3, Rotation};
@@ -276,4 +277,194 @@ fn gyro_bias_restarts_on_motion() {
         assert_eq!(b.add([0.1, 0.0, 0.0]), None);
     }
     assert!(close(b.add([0.1, 0.0, 0.0]).unwrap(), [0.1, 0.0, 0.0]));
+}
+
+// ---------------------------------------------------------------------------
+// Stage B: FIFO at 8 kHz.
+
+fn fifo_init_traffic() -> Vec<T<u8>> {
+    let mut t = Vec::new();
+    t.extend(write(reg::REG_BANK_SEL, 0));
+    t.extend(write(reg::DEVICE_CONFIG, 0x01));
+    t.extend(write(reg::DRIVE_CONFIG, 0x03));
+    t.extend(read(reg::WHO_AM_I, WHO_AM_I_VALUE));
+    for (r, v) in CONFIG_FIFO {
+        t.extend(write(r, v));
+    }
+    for (r, v) in CONFIG_FIFO {
+        t.extend(read(r, v));
+    }
+    t.extend(write(reg::PWR_MGMT0, PWR_MGMT0_LN));
+    t.extend(read(reg::PWR_MGMT0, PWR_MGMT0_LN));
+    t.extend(write(reg::FIFO_CONFIG, 0x00));
+    t.extend(write(reg::SIGNAL_PATH_RESET, FIFO_FLUSH));
+    t.extend(write(reg::FIFO_CONFIG, FIFO_STREAM));
+    t
+}
+
+#[test]
+fn fifo_init_sends_the_documented_sequence() {
+    let mut spi = SpiMock::new(&fifo_init_traffic());
+    let mut delay = CheckedDelay::new(&[D::async_delay_ms(2), D::async_delay_ms(45)]);
+    let mut buf = [0u8; BUF_LEN];
+    let mut imu = Icm42688::new(spi.clone(), &mut buf);
+    block_on(imu.init_fifo(&mut delay)).unwrap();
+    spi.done();
+    delay.done();
+}
+
+#[test]
+fn fifo_config_values_match_the_datasheet() {
+    let get = |r| CONFIG_FIFO.iter().find(|(a, _)| *a == r).unwrap().1;
+    assert_eq!(
+        CONFIG_FIFO[0],
+        (reg::DRIVE_CONFIG, 0x03),
+        "slew fixed first"
+    );
+    assert_eq!(get(reg::GYRO_CONFIG0), 0x03, "±2000 dps, 8 kHz");
+    assert_eq!(get(reg::ACCEL_CONFIG0), 0x03, "±16 g, 8 kHz");
+    assert_eq!(get(reg::INTF_CONFIG0) & 0x40, 0x40, "FIFO count in records");
+    assert_eq!(
+        get(reg::INTF_CONFIG0) & 0x30,
+        0x30,
+        "big-endian count and data"
+    );
+    let c1 = get(reg::FIFO_CONFIG1);
+    assert_eq!(c1 & 0x07, 0x07, "accel + gyro + temp: packet 3");
+    assert_eq!(c1 & 0x10, 0, "not the 20-byte high-res packet");
+    assert_eq!(c1 & 0x20, 0x20, "watermark while count >= threshold");
+    assert_eq!(get(reg::FIFO_CONFIG2), 8, "watermark 8 packets");
+    assert_eq!(get(reg::FIFO_CONFIG3), 0);
+    assert_eq!(get(reg::INT_SOURCE0), 0x04, "FIFO threshold on INT1");
+    assert_eq!(get(reg::FIFO_CONFIG), 0x00, "bypassed until flushed");
+    assert_eq!(FIFO_STREAM >> 6, 0b01, "stream-to-FIFO");
+    assert_eq!(BUF_LEN, 1 + MAX_FIFO_PACKETS * FIFO_PACKET_LEN);
+}
+
+fn packet_bytes(header: u8, accel: [i16; 3], gyro: [i16; 3], temp: i8) -> Vec<u8> {
+    let mut b = vec![header];
+    for v in accel.iter().chain(&gyro) {
+        b.extend(v.to_be_bytes());
+    }
+    b.push(temp as u8);
+    b.extend([0x12, 0x34]); // timestamp, unused
+    b
+}
+
+#[test]
+fn fifo_count_and_burst_read() {
+    let mut data = Vec::new();
+    data.extend(packet_bytes(0x68, [1, 2, 3], [4, 5, 6], 7));
+    data.extend(packet_bytes(0x6C, [-1, -2, -3], [-4, -5, -6], -7));
+    let mut req = vec![reg::FIFO_DATA | 0x80];
+    req.extend(vec![0u8; data.len()]);
+    let mut resp = vec![0u8];
+    resp.extend(&data);
+    let mut spi = SpiMock::new(&[
+        T::transaction_start(),
+        T::transfer_in_place(vec![reg::FIFO_COUNTH | 0x80, 0, 0], vec![0, 0x00, 0x09]),
+        T::transaction_end(),
+        T::transaction_start(),
+        T::transfer_in_place(req, resp),
+        T::transaction_end(),
+    ]);
+    let mut buf = [0u8; BUF_LEN];
+    let mut imu = Icm42688::new(spi.clone(), &mut buf);
+    assert_eq!(block_on(imu.fifo_count()).unwrap(), 9);
+    let mut out = [FifoPacket::default(); MAX_FIFO_PACKETS];
+    block_on(imu.read_fifo(2, &mut out)).unwrap();
+    assert_eq!(
+        out[0],
+        FifoPacket {
+            header: 0x68,
+            accel: [1, 2, 3],
+            gyro: [4, 5, 6],
+            temp: 7
+        }
+    );
+    assert_eq!(out[1].gyro, [-4, -5, -6]);
+    assert_eq!(out[1].temp, -7);
+    assert!(out[0].is_valid() && out[1].is_valid());
+    spi.done();
+}
+
+#[test]
+fn packet_header_validity() {
+    let p = |header: u8| FifoPacket {
+        header,
+        ..Default::default()
+    };
+    assert!(p(0x60).is_valid());
+    assert!(p(0x6F).is_valid(), "timestamp/ODR-change bits don't matter");
+    assert!(!p(0x80).is_valid(), "FIFO empty");
+    assert!(!p(0xFF).is_valid());
+    assert!(!p(0x40).is_valid(), "accel only");
+    assert!(!p(0x70).is_valid(), "20-byte packet");
+    let mut q = p(0x60);
+    q.gyro[1] = i16::MIN;
+    assert!(!q.is_valid(), "-32768 = no data");
+}
+
+fn group(accel: [i16; 3], gyro: [i16; 3]) -> Vec<FifoPacket> {
+    vec![
+        FifoPacket {
+            header: 0x60,
+            accel,
+            gyro,
+            temp: 0,
+        };
+        DECIMATION
+    ]
+}
+
+#[test]
+fn decimate_averages_and_scales() {
+    let mut g = group([0; 3], [0; 3]);
+    // Gyro x alternates 0 / 2 × 100 °/s: the mean is 100 °/s, the newest 200 °/s.
+    let lsb100 = (GYRO_LSB_PER_DPS * 100.0) as i16;
+    for (i, p) in g.iter_mut().enumerate() {
+        p.gyro[0] = if i % 2 == 0 { 0 } else { 2 * lsb100 };
+        p.accel[2] = ACCEL_LSB_PER_G as i16;
+        p.temp = 21; // 21 / 2.07 + 25 ≈ 35.1 °C
+    }
+    let s = decimate(&g, &Mat3::IDENTITY, [0.0; 3], 99, 1);
+    assert!(close(s.gyro_b, [100.0 * DEG, 0.0, 0.0]), "{:?}", s.gyro_b);
+    assert!(
+        close(s.gyro_raw_b, [200.0 * DEG, 0.0, 0.0]),
+        "newest packet"
+    );
+    assert!(close(s.accel_b, [0.0, 0.0, G0]));
+    assert!((s.temp_c - (21.0 / 2.07 + 25.0)).abs() < 1e-3);
+    assert_eq!(
+        (s.t_us, s.instance, s.valid, s.clip_count),
+        (99, 1, true, 0)
+    );
+}
+
+#[test]
+fn decimate_rotates_and_subtracts_bias_from_gyro_b_only() {
+    let r = sensor_to_body(Rotation::None, Rotation::Roll180);
+    let g = group([0, 0, ACCEL_LSB_PER_G as i16], [164, 0, 0]);
+    let s = decimate(&g, &r, [10.0 * DEG, 0.0, 0.0], 0, 0);
+    assert!(
+        close(s.accel_b, [0.0, 0.0, -G0]),
+        "flat and still: -g on body z"
+    );
+    assert!(close(s.gyro_raw_b, [10.0 * DEG, 0.0, 0.0]));
+    assert!(close(s.gyro_b, [0.0; 3]));
+}
+
+#[test]
+fn decimate_counts_clipped_packets_and_rejects_bad_ones() {
+    let mut g = group([0; 3], [0; 3]);
+    g[2].accel[0] = i16::MAX;
+    g[5].gyro[2] = -32767;
+    g[5].accel[1] = i16::MAX; // same packet: counts once
+    let s = decimate(&g, &Mat3::IDENTITY, [0.0; 3], 0, 0);
+    assert_eq!((s.valid, s.clip_count), (true, 2));
+
+    let mut bad = group([0; 3], [0; 3]);
+    bad[7].header = 0x80;
+    assert!(!decimate(&bad, &Mat3::IDENTITY, [0.0; 3], 0, 0).valid);
+    assert!(!decimate(&[], &Mat3::IDENTITY, [0.0; 3], 5, 0).valid);
 }
