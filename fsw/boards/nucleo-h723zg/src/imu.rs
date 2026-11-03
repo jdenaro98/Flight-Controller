@@ -1,13 +1,18 @@
-//! IMU path (FW-1 WP4 Stage A): ICM-42688-P on SPI1, data-ready on INT1.
+//! IMU path (FW-1 WP4 Stage B): ICM-42688-P on SPI1 at 8 kHz through its
+//! FIFO, INT1 at 1 kHz when 8 packets are waiting.
 //!
 //! Runs on the IMU executor (interrupt mode, `prio::IMU_EXECUTOR`). Each INT1
-//! rising edge wakes the task, which reads the sample in one DMA burst and
-//! publishes an `ImuSample` on the bus.
+//! rising edge wakes the task, which reads the FIFO count and then the 8
+//! packets in one DMA burst, averages them into one `ImuSample`
+//! (`icm42688::decimate`) and publishes it on the bus. If the interrupt was
+//! serviced late and 16 packets are waiting, both groups are published, in
+//! order. More than 16 is an overrun: the FIFO is flushed and restarted.
 //!
-//! `t_us` is the time of the INT1 edge (FW-1 WP8): the EXTI interrupt stamps
-//! the edge with the cycle counter (`timing::ImuEdgeStamp`), and the task
-//! subtracts the edge-to-wake delay from its wake time. If the stamp is
-//! missing (it shouldn't be), the wake time is used and counted.
+//! `t_us` is the midpoint of the 8-sample window (ICD-001): the INT1 edge
+//! time, which is when the 8th packet landed, minus 437 µs. The edge time
+//! comes from the cycle-counter stamp in the EXTI interrupt (FW-1 WP8,
+//! `timing::ImuEdgeStamp`); if the stamp is missing (it shouldn't be), the
+//! wake time is used and counted.
 //!
 //! WP8 timing, all from the cycle counter and logged once a second, with a
 //! run-long summary every 10 s:
@@ -28,7 +33,9 @@ use defmt::{error, info, warn};
 use embassy_time::{with_timeout, Delay, Duration, Instant, Timer};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use fc_drivers::gyro_bias::GyroBias;
-use fc_drivers::icm42688::{self, Icm42688, BUF_LEN};
+use fc_drivers::icm42688::{
+    self, FifoPacket, Icm42688, BUF_LEN, DECIMATION, MAX_FIFO_PACKETS, WINDOW_MID_US,
+};
 use fc_hal::rotation::sensor_to_body;
 use fc_platform::timing::{cycles_to_us, Periods, Window};
 
@@ -57,8 +64,10 @@ pub async fn imu_task(bus: ImuBus) {
     let mut stats = Stats::default();
 
     'init: loop {
-        match imu.init(&mut Delay).await {
-            Ok(()) => info!("imu: ICM-42688-P up, 1 kHz, keep still for bias"),
+        match imu.init_fifo(&mut Delay).await {
+            Ok(()) => {
+                info!("imu: ICM-42688-P up, 8 kHz FIFO averaged to 1 kHz, keep still for bias")
+            }
             Err(e) => {
                 error!("imu: init failed: {}", defmt::Debug2Format(&e));
                 Timer::after_millis(500).await;
@@ -68,6 +77,7 @@ pub async fn imu_task(bus: ImuBus) {
         let mut timeouts = 0u32;
         stats.periods.restart();
         let (mut last_seq, _) = timing::imu_edge();
+        let mut packets = [FifoPacket::default(); MAX_FIFO_PACKETS];
 
         loop {
             if with_timeout(INT_TIMEOUT, int1.wait_for_rising_edge())
@@ -96,42 +106,75 @@ pub async fn imu_task(bus: ImuBus) {
                 stats.no_stamp += 1;
                 None
             };
-            let t_us = match edge {
+            let edge_us = match edge {
                 Some(e) => wake_us - u64::from(timing::cycles_to_us(wake.wrapping_sub(e))),
                 None => wake_us,
             };
 
-            let mut sample = match imu.read_raw().await {
-                Ok(raw) => {
-                    icm42688::to_sample(&raw, &r_b_s, bias.bias().unwrap_or([0.0; 3]), t_us, 0)
-                }
+            let count = match imu.fifo_count().await {
+                Ok(c) => usize::from(c),
                 Err(_) => {
                     stats.spi_errors += 1;
-                    invalid(t_us)
+                    BUS.imu.publish(invalid(edge_us - WINDOW_MID_US));
+                    continue;
                 }
             };
-
-            if bias.bias().is_none() && sample.valid {
-                if let Some(b) = bias.add(sample.gyro_raw_b) {
-                    info!(
-                        "imu: gyro bias [{} {} {}] mrad/s after {} restarts",
-                        b[0] * 1e3,
-                        b[1] * 1e3,
-                        b[2] * 1e3,
-                        bias.restarts()
-                    );
+            if count > MAX_FIFO_PACKETS {
+                stats.overruns += 1;
+                warn!("imu: FIFO overrun ({} packets), flushing", count);
+                if imu.restart_fifo().await.is_err() {
+                    stats.spi_errors += 1;
                 }
-                sample.gyro_b = sample.gyro_raw_b;
-                sample.valid = false; // not bias-corrected yet
+                BUS.imu.publish(invalid(edge_us - WINDOW_MID_US));
+                continue;
+            }
+            let groups = count / DECIMATION;
+            if groups == 0 {
+                stats.short += 1; // INT1 with fewer than 8 waiting: nothing to do
+                continue;
+            }
+            stats.late += (groups - 1) as u32;
+            let read_ok = imu
+                .read_fifo(groups * DECIMATION, &mut packets)
+                .await
+                .is_ok();
+            if !read_ok {
+                stats.spi_errors += 1;
             }
 
-            BUS.imu.publish(sample);
+            for g in 0..groups {
+                // Older groups ended one 1 ms window earlier each.
+                let newest_us = edge_us - 1000 * (groups - 1 - g) as u64;
+                let t_us = newest_us - WINDOW_MID_US;
+                let mut sample = if read_ok {
+                    let group = &packets[g * DECIMATION..(g + 1) * DECIMATION];
+                    icm42688::decimate(group, &r_b_s, bias.bias().unwrap_or([0.0; 3]), t_us, 0)
+                } else {
+                    invalid(t_us)
+                };
 
-            let done = timing::now();
-            stats.record(edge.map(|e| done.wrapping_sub(e)), &sample);
-            if stats.samples == 1000 {
-                stats.log();
-                stats.next_window();
+                if bias.bias().is_none() && sample.valid {
+                    // Without a bias yet, gyro_b is the plain 8-sample mean.
+                    if let Some(b) = bias.add(sample.gyro_b) {
+                        info!(
+                            "imu: gyro bias [{} {} {}] mrad/s after {} restarts",
+                            b[0] * 1e3,
+                            b[1] * 1e3,
+                            b[2] * 1e3,
+                            bias.restarts()
+                        );
+                    }
+                    sample.valid = false; // not bias-corrected yet
+                }
+
+                BUS.imu.publish(sample);
+
+                let done = timing::now();
+                stats.record(edge.map(|e| done.wrapping_sub(e)), &sample);
+                if stats.samples == 1000 {
+                    stats.log();
+                    stats.next_window();
+                }
             }
         }
     }
@@ -155,6 +198,12 @@ struct Stats {
     spi_errors: u32,
     /// Wakes with no fresh edge stamp (should stay 0).
     no_stamp: u32,
+    /// INT1 with fewer than 8 packets waiting.
+    short: u32,
+    /// Extra groups found waiting (INT1 serviced more than 1 ms late).
+    late: u32,
+    /// More than 16 packets waiting: FIFO flushed, samples lost.
+    overruns: u32,
     /// Chip samples lost: from edge-to-edge periods over [`GAP_CYCLES`].
     gaps: u32,
     periods: Periods,
@@ -173,6 +222,9 @@ struct RunTotals {
     gaps: u32,
     timeouts: u32,
     no_stamp: u32,
+    short: u32,
+    late: u32,
+    overruns: u32,
     period: Window,
     worst_step: u32,
     wake_latency: Window,
@@ -206,6 +258,9 @@ impl Stats {
         r.gaps += self.gaps;
         r.timeouts += self.timeouts;
         r.no_stamp += self.no_stamp;
+        r.short += self.short;
+        r.late += self.late;
+        r.overruns += self.overruns;
         r.period.merge(&self.periods.period);
         r.worst_step = r.worst_step.max(self.periods.worst_step);
         r.wake_latency.merge(&self.wake_latency);
@@ -220,6 +275,9 @@ impl Stats {
         self.timeouts = 0;
         self.spi_errors = 0;
         self.no_stamp = 0;
+        self.short = 0;
+        self.late = 0;
+        self.overruns = 0;
         self.gaps = 0;
         self.periods.new_window();
         self.wake_latency = Window::default();
@@ -230,7 +288,7 @@ impl Stats {
         let us = |c: u32| cycles_to_us(c, timing::CPU_HZ);
         let p = &self.periods.period;
         info!(
-            "imu: 1000 samples, period {} us ({}..{}), jitter {} us, edge->wake {}/{} us, edge->publish {}/{} us (mean/max), {} gaps, {} invalid, {} clipped, {} INT timeouts, {} SPI errors, {} unstamped",
+            "imu: 1000 samples, period {} us ({}..{}), jitter {} us, edge->wake {}/{} us, edge->publish {}/{} us (mean/max), {} gaps, {} invalid, {} clipped, {} INT timeouts, {} SPI errors, {} unstamped, FIFO {} short/{} late/{} overruns",
             us(p.mean() as u32),
             us(p.min),
             us(p.max),
@@ -244,7 +302,10 @@ impl Stats {
             self.clipped,
             self.timeouts,
             self.spi_errors,
-            self.no_stamp
+            self.no_stamp,
+            self.short,
+            self.late,
+            self.overruns
         );
     }
 
@@ -252,11 +313,14 @@ impl Stats {
         let us = |c: u32| cycles_to_us(c, timing::CPU_HZ);
         let r = &self.run;
         info!(
-            "imu run: {} samples, {} gaps, {} INT timeouts, {} unstamped, period {}..{} us, worst jitter {} us, worst edge->wake {} us, worst edge->publish {} us",
+            "imu run: {} samples, {} gaps, {} INT timeouts, {} unstamped, FIFO {} short/{} late/{} overruns, period {}..{} us, worst jitter {} us, worst edge->wake {} us, worst edge->publish {} us",
             r.samples,
             r.gaps,
             r.timeouts,
             r.no_stamp,
+            r.short,
+            r.late,
+            r.overruns,
             us(r.period.min),
             us(r.period.max),
             us(r.worst_step),

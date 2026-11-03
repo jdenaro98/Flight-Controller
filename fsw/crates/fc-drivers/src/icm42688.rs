@@ -1,9 +1,16 @@
-//! TDK ICM-42688-P 6-axis IMU over SPI (FW-1 WP4 Stage A).
+//! TDK ICM-42688-P 6-axis IMU over SPI (FW-1 WP4).
 //!
-//! Stage A: accel and gyro at 1 kHz ODR, data-ready on INT1, one 14-byte
-//! burst read per sample (temperature, accel, gyro). Ranges ±2000 dps and
-//! ±16 g. The chip's anti-alias filter and UI filter stay at their reset
-//! settings (AAF on); ICD-001 has the open item to confirm their bandwidth.
+//! Two modes, both ±2000 dps and ±16 g, the chip's anti-alias filter and UI
+//! filter at their reset settings (AAF on; ICD-001 has the open item to
+//! confirm their bandwidth):
+//! - **Stage A** ([`Icm42688::init`], [`Icm42688::read_raw`], [`to_sample`]):
+//!   1 kHz ODR, data-ready on INT1, one 14-byte burst read per sample.
+//! - **Stage B** ([`Icm42688::init_fifo`], [`Icm42688::read_fifo`],
+//!   [`decimate`]): 8 kHz ODR into the chip's FIFO (16-byte packets: header,
+//!   accel, gyro, 8-bit temperature, timestamp), INT1 when 8 packets are
+//!   waiting, so INT1 still runs at 1 kHz. The driver averages each group of 8
+//!   into one `ImuSample` (ICD-001: 8:1 average, `t_us` at the window's
+//!   midpoint) and keeps the newest packet's gyro in `gyro_raw_b`.
 //!
 //! Every SPI transfer goes through a caller-supplied buffer, because on the
 //! STM32H7 SPI DMA can't reach the stack (DTCM): the board passes a buffer from
@@ -29,6 +36,17 @@ pub mod reg {
     pub const INT_SOURCE0: u8 = 0x65;
     pub const WHO_AM_I: u8 = 0x75;
     pub const REG_BANK_SEL: u8 = 0x76;
+    // Stage B (FIFO).
+    pub const FIFO_CONFIG: u8 = 0x16;
+    /// FIFO_COUNTH; FIFO_COUNTL follows at 0x2F.
+    pub const FIFO_COUNTH: u8 = 0x2E;
+    pub const FIFO_DATA: u8 = 0x30;
+    pub const SIGNAL_PATH_RESET: u8 = 0x4B;
+    pub const INTF_CONFIG0: u8 = 0x4C;
+    pub const FIFO_CONFIG1: u8 = 0x5F;
+    pub const FIFO_CONFIG2: u8 = 0x60;
+    pub const FIFO_CONFIG3: u8 = 0x61;
+    pub const INT_CONFIG0: u8 = 0x63;
 }
 
 /// `WHO_AM_I` of the ICM-42688-P.
@@ -55,8 +73,9 @@ pub const CONFIG: [(u8, u8); 6] = [
 /// Gyro and accel in low-noise mode, temperature sensor on.
 pub const PWR_MGMT0_LN: u8 = 0x0F;
 
-/// Bytes the driver's buffer must hold: address + 14 data bytes.
-pub const BUF_LEN: usize = 16;
+/// Bytes the driver's buffer must hold: address + [`MAX_FIFO_PACKETS`] FIFO
+/// packets (Stage A needs only 15).
+pub const BUF_LEN: usize = 1 + MAX_FIFO_PACKETS * FIFO_PACKET_LEN;
 const BURST_LEN: usize = 14;
 
 /// LSB per g at ±16 g.
@@ -234,6 +253,225 @@ pub fn to_sample(
         temp_c: raw.temp as f32 / TEMP_LSB_PER_C + 25.0,
         clip_count: u16::from(clipped && !invalid),
         valid: !invalid,
+        instance,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage B: 8 kHz ODR through the FIFO, 8:1 average in the driver.
+
+/// FIFO packet 3 (accel + gyro): header, accel x/y/z, gyro x/y/z (big-endian),
+/// 8-bit temperature, 16-bit timestamp.
+pub const FIFO_PACKET_LEN: usize = 16;
+/// Packets averaged into one `ImuSample`: 8 kHz / 8 = 1 kHz.
+pub const DECIMATION: usize = 8;
+/// The most packets one [`Icm42688::read_fifo`] takes: two output samples'
+/// worth, for an interrupt serviced late. More than that is an overrun.
+pub const MAX_FIFO_PACKETS: usize = 2 * DECIMATION;
+/// Chip sample period at 8 kHz ODR, µs (nominal; the chip's clock is ~2 % slow).
+pub const FIFO_SAMPLE_US: f32 = 125.0;
+/// `t_us` offset from the newest packet back to the middle of the 8-packet
+/// window (ICD-001: 3.5 × 125 µs = 437.5 µs).
+pub const WINDOW_MID_US: u64 = 437;
+
+/// Register values written by [`Icm42688::init_fifo`] after the reset, in
+/// order. Each is read back and checked. The FIFO is then flushed and started.
+pub const CONFIG_FIFO: [(u8, u8); 12] = [
+    // As Stage A: SPI slew 011 first.
+    (reg::DRIVE_CONFIG, 0x03),
+    // INT1 pulsed, push-pull, active high.
+    (reg::INT_CONFIG, 0x03),
+    // INT_ASYNC_RESET = 0, 100 µs pulse.
+    (reg::INT_CONFIG1, 0x00),
+    // FIFO threshold interrupt cleared by the first FIFO data byte read.
+    (reg::INT_CONFIG0, 0x08),
+    // FIFO_COUNT in records (packets), count and data big-endian.
+    (reg::INTF_CONFIG0, 0x70),
+    // ±2000 dps, ODR 8 kHz.
+    (reg::GYRO_CONFIG0, 0x03),
+    // ±16 g, ODR 8 kHz.
+    (reg::ACCEL_CONFIG0, 0x03),
+    // Resume partial reads, watermark interrupt while count >= threshold,
+    // temperature + gyro + accel in each packet (packet 3).
+    (reg::FIFO_CONFIG1, 0x67),
+    // Watermark: 8 records.
+    (reg::FIFO_CONFIG2, DECIMATION as u8),
+    (reg::FIFO_CONFIG3, 0x00),
+    // FIFO threshold on INT1 only.
+    (reg::INT_SOURCE0, 0x04),
+    // FIFO still bypassed while configuring; started after the flush.
+    (reg::FIFO_CONFIG, 0x00),
+];
+/// `FIFO_CONFIG`: stream-to-FIFO mode.
+pub const FIFO_STREAM: u8 = 0x40;
+/// `SIGNAL_PATH_RESET`: flush the FIFO.
+pub const FIFO_FLUSH: u8 = 0x02;
+
+/// 8-bit FIFO temperature: °C = raw / 2.07 + 25.
+pub const FIFO_TEMP_LSB_PER_C: f32 = 2.07;
+
+/// One FIFO packet as the chip wrote it (sensor frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FifoPacket {
+    pub header: u8,
+    pub accel: [i16; 3],
+    pub gyro: [i16; 3],
+    pub temp: i8,
+}
+
+impl FifoPacket {
+    pub fn from_bytes(b: &[u8]) -> FifoPacket {
+        let be = |i: usize| i16::from_be_bytes([b[i], b[i + 1]]);
+        FifoPacket {
+            header: b[0],
+            accel: [be(1), be(3), be(5)],
+            gyro: [be(7), be(9), be(11)],
+            temp: b[13] as i8,
+        }
+    }
+
+    /// A packet 3 with both sensors' data present. Header bit 7 set means
+    /// the FIFO was empty; bits 6/5 say accel/gyro are in the packet; bit 4
+    /// would be a 20-byte high-resolution packet. -32768 marks missing data.
+    pub fn is_valid(&self) -> bool {
+        self.header & 0xF0 == 0x60 && !self.accel.iter().chain(&self.gyro).any(|&v| v == i16::MIN)
+    }
+}
+
+impl<'b, S: SpiDevice> Icm42688<'b, S> {
+    /// Reset and configure for Stage B; INT1 then pulses at 1 kHz, each time
+    /// 8 packets are waiting. Takes about 50 ms.
+    pub async fn init_fifo(&mut self, delay: &mut impl DelayNs) -> Result<(), Error<S::Error>> {
+        self.write(reg::REG_BANK_SEL, 0).await?;
+        self.write(reg::DEVICE_CONFIG, 0x01).await?;
+        delay.delay_ms(2).await;
+        self.write(reg::DRIVE_CONFIG, CONFIG_FIFO[0].1).await?;
+
+        let id = self.read_u8(reg::WHO_AM_I).await?;
+        if id != WHO_AM_I_VALUE {
+            return Err(Error::WhoAmI(id));
+        }
+
+        for (r, v) in CONFIG_FIFO {
+            self.write(r, v).await?;
+        }
+        for (r, v) in CONFIG_FIFO {
+            let got = self.read_u8(r).await?;
+            if got != v {
+                return Err(Error::Readback {
+                    reg: r,
+                    wrote: v,
+                    read: got,
+                });
+            }
+        }
+
+        self.write(reg::PWR_MGMT0, PWR_MGMT0_LN).await?;
+        delay.delay_ms(45).await;
+        let got = self.read_u8(reg::PWR_MGMT0).await?;
+        if got != PWR_MGMT0_LN {
+            return Err(Error::Readback {
+                reg: reg::PWR_MGMT0,
+                wrote: PWR_MGMT0_LN,
+                read: got,
+            });
+        }
+        self.restart_fifo().await?;
+        Ok(())
+    }
+
+    /// Empty the FIFO and (re)start it in stream mode, e.g. after an overrun.
+    pub async fn restart_fifo(&mut self) -> Result<(), S::Error> {
+        self.write(reg::FIFO_CONFIG, 0x00).await?;
+        self.write(reg::SIGNAL_PATH_RESET, FIFO_FLUSH).await?;
+        self.write(reg::FIFO_CONFIG, FIFO_STREAM).await
+    }
+
+    /// Packets waiting in the FIFO.
+    pub async fn fifo_count(&mut self) -> Result<u16, S::Error> {
+        self.read(reg::FIFO_COUNTH, 2).await?;
+        Ok(u16::from_be_bytes([self.buf[1], self.buf[2]]))
+    }
+
+    /// Read `n` packets (at most [`MAX_FIFO_PACKETS`]) in one burst and decode
+    /// them into `out`, oldest first.
+    pub async fn read_fifo(
+        &mut self,
+        n: usize,
+        out: &mut [FifoPacket; MAX_FIFO_PACKETS],
+    ) -> Result<(), S::Error> {
+        let n = n.min(MAX_FIFO_PACKETS);
+        self.read(reg::FIFO_DATA, n * FIFO_PACKET_LEN).await?;
+        for (i, p) in out.iter_mut().take(n).enumerate() {
+            let at = 1 + i * FIFO_PACKET_LEN;
+            *p = FifoPacket::from_bytes(&self.buf[at..at + FIFO_PACKET_LEN]);
+        }
+        Ok(())
+    }
+}
+
+/// Average one group of FIFO packets (normally [`DECIMATION`]) into an
+/// ICD-001 `ImuSample` in body frame.
+///
+/// - `gyro_b` and `accel_b`: mean of the group, rotated, bias subtracted from
+///   the gyro.
+/// - `gyro_raw_b`: the newest packet's gyro, rotated, bias not subtracted.
+/// - `t_us`: the caller passes the window's midpoint.
+/// - `clip_count`: packets in the group with any axis at full scale.
+/// - `valid`: false unless every packet is a valid packet 3.
+pub fn decimate(
+    group: &[FifoPacket],
+    r_b_s: &Mat3,
+    gyro_bias_b: Vec3,
+    t_us: TimeUs,
+    instance: u8,
+) -> ImuSample {
+    let Some(newest) = group.last() else {
+        return ImuSample {
+            t_us,
+            instance,
+            ..Default::default()
+        };
+    };
+    let mut acc = [0i32; 3];
+    let mut gyr = [0i32; 3];
+    let mut temp = 0i32;
+    let mut clipped = 0u16;
+    for p in group {
+        for k in 0..3 {
+            acc[k] += i32::from(p.accel[k]);
+            gyr[k] += i32::from(p.gyro[k]);
+        }
+        temp += i32::from(p.temp);
+        clipped += u16::from(
+            p.accel
+                .iter()
+                .chain(&p.gyro)
+                .any(|&v| v == i16::MAX || v == i16::MIN + 1),
+        );
+    }
+    let n = group.len() as f32;
+    let accel_s = acc.map(|v| v as f32 / n * (G0 / ACCEL_LSB_PER_G));
+    let gyro_s = gyr.map(|v| v as f32 / n * (DEG_TO_RAD / GYRO_LSB_PER_DPS));
+    let gyro_new_s = newest
+        .gyro
+        .map(|v| v as f32 * (DEG_TO_RAD / GYRO_LSB_PER_DPS));
+    let gyro_mean_b = r_b_s.apply(gyro_s);
+    let valid = group.iter().all(FifoPacket::is_valid);
+
+    ImuSample {
+        t_us,
+        gyro_b: [
+            gyro_mean_b[0] - gyro_bias_b[0],
+            gyro_mean_b[1] - gyro_bias_b[1],
+            gyro_mean_b[2] - gyro_bias_b[2],
+        ],
+        accel_b: r_b_s.apply(accel_s),
+        gyro_raw_b: r_b_s.apply(gyro_new_s),
+        temp_c: temp as f32 / n / FIFO_TEMP_LSB_PER_C + 25.0,
+        clip_count: if valid { clipped } else { 0 },
+        valid,
         instance,
     }
 }
