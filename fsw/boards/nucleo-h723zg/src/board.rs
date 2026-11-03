@@ -40,8 +40,9 @@ use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals
 /// = 130 MHz, and 130 / 8 = 16.25 MHz exactly, so the prescaler is /8 whichever
 /// way embassy rounds.
 pub const IMU_SPI_HZ: u32 = 16_250_000;
-/// u-blox M10 link. The WS-M181's factory rate isn't confirmed yet; WP5
-/// detects it and reconfigures the receiver.
+/// u-blox M10 link. The WS-M181 ships at 115200 (bench 2026-10-30); `gps.rs`
+/// finds whatever rate it's at and moves it here. NAV-PVT at 10 Hz is ~1 kB/s,
+/// under 10 % of this.
 pub const GPS_BAUD: u32 = 115_200;
 pub const I2C1_HZ: u32 = 400_000;
 /// ST-LINK virtual COM port. 130 MHz / 921600 rounds to 0.04 % error.
@@ -150,7 +151,6 @@ pub struct ImuBus {
 }
 
 /// u-blox M10 on USART2, with the optional PPS wire.
-#[allow(dead_code)] // drivers pick these up in WP4-WP6
 pub struct GpsPort {
     pub uart: Uart<'static, Async>,
     pub pps: ExtiInput<'static, Async>,

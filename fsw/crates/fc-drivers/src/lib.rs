@@ -1,4 +1,4 @@
-//! Sensor drivers (ICM-42688, GPS, compass, ...) written against the
+//! Sensor drivers (ICM-42688, u-blox GPS, compass, ...) written against the
 //! embedded-hal traits, so they work on any chip that provides those traits.
 //!
 //! Each driver splits into the bus part (async, talks to the chip) and pure
@@ -8,3 +8,4 @@
 
 pub mod gyro_bias;
 pub mod icm42688;
+pub mod ubx;

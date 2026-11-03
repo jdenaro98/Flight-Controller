@@ -46,6 +46,7 @@ pub struct Recorder<S: Sink> {
     /// Newest of each, for the live display.
     pub last_imu: Option<ImuSample>,
     pub last_status: Option<LinkStatus>,
+    pub last_gps: Option<GpsFix>,
     /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
     /// from the start of this recording, not from the board's boot.
     first_board_missed: Option<u32>,
@@ -67,6 +68,7 @@ impl<S: Sink> Recorder<S> {
             totals: Stats::default(),
             last_imu: None,
             last_status: None,
+            last_gps: None,
             first_board_missed: None,
             synced: false,
         }
@@ -128,7 +130,11 @@ impl<S: Sink> Recorder<S> {
             }
             MagSample::ID => drop(self.record::<MagSample>(f, pc_s)?),
             BaroSample::ID => drop(self.record::<BaroSample>(f, pc_s)?),
-            GpsFix::ID => drop(self.record::<GpsFix>(f, pc_s)?),
+            GpsFix::ID => {
+                if let Some(m) = self.record::<GpsFix>(f, pc_s)? {
+                    self.last_gps = Some(m);
+                }
+            }
             RcInput::ID => drop(self.record::<RcInput>(f, pc_s)?),
             BatteryStatus::ID => drop(self.record::<BatteryStatus>(f, pc_s)?),
             _ => self.count(|s| s.unknown_ids += 1),

@@ -184,6 +184,16 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
             if m.valid { "" } else { "  (invalid)" }
         );
     }
+    if let Some(g) = &rec.last_gps {
+        let n = w.frames.get("GpsFix").copied().unwrap_or(0);
+        line += &format!(
+            "  gps {n:2}/s fix {} sats {:2} hAcc {:.1} m{}",
+            g.fix_type,
+            g.num_sats,
+            g.h_acc_m,
+            if g.valid { "" } else { " (no fix)" }
+        );
+    }
     if w.icd_mismatches > 0 {
         line += "  ICD VERSION MISMATCH: rebuild fc-link from the firmware's commit";
     }

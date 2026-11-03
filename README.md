@@ -49,8 +49,10 @@ Versions, licenses and the full list of tools and dependencies are in
    `imu: ICM-42688-P up` and, after a second of keeping the board still, the
    measured gyro bias. Once a second the IMU logs its health and timing
    (`imu: 1000 samples, 0 invalid, ...`) and a topic-bus check logs
-   `imu topic: 1000 received, 0 missed`. The
-   engineering link streams over the ST-LINK virtual COM port at 921600 baud.
+   `imu topic: 1000 received, 0 missed`. Within a few seconds the GPS logs
+   `gps: receiver heard at 115200 baud` and `gps: configured ...`, then every
+   5 s its NAV-PVT count, fix type and satellites (indoors: ~50 NAV-PVT, no
+   fix). The engineering link streams over the ST-LINK virtual COM port at 921600 baud.
 5. Record the engineering link (leave step 4 running, or reset the board
    after stopping it; the link doesn't need the debugger):
    ```sh
@@ -59,7 +61,7 @@ Versions, licenses and the full list of tools and dependencies are in
    ```
    It finds the ST-LINK port by itself on macOS and Windows (on Linux pass
    `--port /dev/ttyACM0`; `--list` shows the ports), prints link health once a
-   second and writes `imu.csv`, `link_status.csv`, ... to `logs/run-<time>/`.
+   second and writes `imu.csv`, `gps.csv`, `link_status.csv`, ... to `logs/run-<time>/`.
    In MATLAB: `T = readtable("logs/run-.../imu.csv");`. The format is in
    [ICD-007](docs/icd/ICD-007-engineering-link.md).
 
