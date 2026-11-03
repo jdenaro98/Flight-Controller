@@ -9,6 +9,10 @@
 //! - the thread-mode executor from `#[embassy_executor::main]`, for GPS, mag,
 //!   baro, telemetry and housekeeping.
 //!
+//! Timing (FW-1 WP8, `timing.rs`): the DWT cycle counter stamps every IMU
+//! INT1 edge and the executor trace hooks measure CPU load; `imu.rs` logs
+//! period, jitter and latency, the `cpu_load` task logs load.
+//!
 //! Tasks: the ICM-42688-P driver on the IMU executor (`imu.rs`, FW-1 WP4)
 //! publishing `ImuSample` at 1 kHz on the topic bus; the u-blox M10 driver
 //! (`gps.rs`, WP5) publishing `GpsFix` at 10 Hz, plus a PPS logger; the
@@ -29,6 +33,7 @@ mod gps;
 mod imu;
 mod mag;
 mod memory;
+mod timing;
 
 use board::{Board, Leds};
 use defmt::{info, unwrap};
@@ -61,6 +66,7 @@ async fn main(spawner: Spawner) {
 
     let mut cp = cortex_m::Peripherals::take().unwrap();
     memory::init(&mut cp.SCB, &mut cp.CPUID, &mut cp.MPU);
+    timing::init(&mut cp.DCB, &mut cp.DWT);
 
     board::set_irq_priorities();
 
@@ -82,6 +88,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
     spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
     spawner.spawn(unwrap!(imu_monitor()));
+    spawner.spawn(unwrap!(cpu_load()));
     spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(blink(board.leds)));
 
@@ -172,6 +179,32 @@ async fn send<M: Message>(
         status.frames_sent = status.frames_sent.wrapping_add(1);
     } else {
         status.tx_errors = status.tx_errors.wrapping_add(1);
+    }
+}
+
+/// CPU load (FW-1 WP8) once a second: the share of time either executor was
+/// polling, and the IMU executor's part of it, with the worst second since
+/// boot. From the executor trace hooks in `timing.rs`.
+#[embassy_executor::task]
+async fn cpu_load() {
+    use fc_platform::timing::percent;
+    let mut tick = Ticker::every(Duration::from_secs(1));
+    let mut last = timing::now();
+    let _ = timing::take_busy();
+    let (mut worst_all, mut worst_imu) = (0.0f32, 0.0f32);
+    loop {
+        tick.next().await;
+        let now = timing::now();
+        let (all, imu) = timing::take_busy();
+        let span = now.wrapping_sub(last);
+        last = now;
+        let (all, imu) = (percent(all, span), percent(imu, span));
+        worst_all = worst_all.max(all);
+        worst_imu = worst_imu.max(imu);
+        info!(
+            "cpu: {} % busy, IMU executor {} % (worst {} % / {} %)",
+            all, imu, worst_all, worst_imu
+        );
     }
 }
 

@@ -75,7 +75,7 @@ Pack voltage from the board's ADC divider (added 2026-10-30 for `fsw_mode_logic`
 Bus `BatteryStatus` in `models/common/define_buses.m`. The sim feeds a scripted voltage (the plant's `MotorState.batt_v` is a constant until battery sag is modelled, ICD-006).
 
 ## Timing budget (transport delay)
-Transport delay is the time from the sample time `t_us` to the message being published into the flight core (ICD-000: delay = publish time − `t_us`). Filter and decimation group delay is not part of this budget; it is a design quantity, listed under Filter delay below. The IMU number is verified on hardware in FW-1 WP8.
+Transport delay is the time from the sample time `t_us` to the message being published into the flight core (ICD-000: delay = publish time − `t_us`). Filter and decimation group delay is not part of this budget; it is a design quantity, listed under Filter delay below. The IMU number was verified on hardware in FW-1 WP8 (2026-11-03, `docs/timing-fw1.md`): INT1 edge to publish 22.8 µs worst, period jitter 16.2 µs worst, 0 dropped samples in 10 minutes.
 
 | Message | Max transport delay (`t_us` -> publish) | Max jitter |
 |---------|------------------------------------------|-----------|

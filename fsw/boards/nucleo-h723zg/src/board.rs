@@ -109,7 +109,8 @@ pub type I2c1Bus = Mutex<CriticalSectionRawMutex, I2c1>;
 pub type I2c1Device = I2cDevice<'static, CriticalSectionRawMutex, I2c1>;
 
 bind_interrupts!(pub struct Irqs {
-    EXTI15_10 => exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
+    // The edge stamp first, while the IMU line's pending bit is still set.
+    EXTI15_10 => crate::timing::ImuEdgeStamp, exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
     USART2 => usart::InterruptHandler<peripherals::USART2>;
     I2C1_EV => i2c::EventInterruptHandler<peripherals::I2C1>;
     I2C1_ER => i2c::ErrorInterruptHandler<peripherals::I2C1>;
