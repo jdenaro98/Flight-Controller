@@ -530,6 +530,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-hal-bus"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "513e0b3a8fb7d3013a8ae17a834283f170deaf7d0eeab0a7c1a36ad4dd356d22"
+dependencies = [
+ "critical-section",
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
+]
+
+[[package]]
+name = "embedded-hal-mock"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9a0f04f8886106faf281c47b6a0e4054a369baedaf63591fdb8da9761f3f379"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
+ "embedded-hal-nb",
+]
+
+[[package]]
 name = "embedded-hal-nb"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -605,6 +627,14 @@ dependencies = [
 [[package]]
 name = "fc-drivers"
 version = "0.1.0"
+dependencies = [
+ "defmt 1.2.0",
+ "embassy-futures",
+ "embedded-hal-async",
+ "embedded-hal-mock",
+ "fc-hal",
+ "fc-msgs",
+]
 
 [[package]]
 name = "fc-frame"
@@ -621,6 +651,7 @@ dependencies = [
 name = "fc-hal"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "fc-msgs",
 ]
 
@@ -816,7 +847,10 @@ dependencies = [
  "embassy-futures",
  "embassy-stm32",
  "embassy-time",
+ "embedded-hal-bus",
+ "fc-drivers",
  "fc-frame",
+ "fc-hal",
  "fc-msgs",
  "fc-platform",
  "panic-probe",

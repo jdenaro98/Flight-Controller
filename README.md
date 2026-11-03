@@ -45,9 +45,11 @@ Versions, licenses and the full list of tools and dependencies are in
    cd fsw/boards/nucleo-h723zg
    cargo run --release
    ```
-   The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, and
-   a 1 kHz timing check logs its worst lateness once a second, and a topic-bus
-   check logs `imu topic: 1000 received, 0 missed` once a second. The
+   The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, then
+   `imu: ICM-42688-P up` and, after a second of keeping the board still, the
+   measured gyro bias. Once a second the IMU logs its health and timing
+   (`imu: 1000 samples, 0 invalid, ...`) and a topic-bus check logs
+   `imu topic: 1000 received, 0 missed`. The
    engineering link streams over the ST-LINK virtual COM port at 921600 baud.
 5. Record the engineering link (leave step 4 running, or reset the board
    after stopping it; the link doesn't need the debugger):

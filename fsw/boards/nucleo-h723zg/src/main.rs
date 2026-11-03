@@ -9,10 +9,9 @@
 //! - the thread-mode executor from `#[embassy_executor::main]`, for GPS, mag,
 //!   baro, telemetry and housekeeping.
 //!
-//! For now the tasks are smoke tests: a 1 kHz tick on the IMU executor that
-//! logs its worst lateness and publishes a placeholder `ImuSample` on the
-//! topic bus, a thread-mode subscriber that counts what arrives, and the LED
-//! blink. The engineering link (FW-1 WP7) streams every `ImuSample` plus a
+//! Tasks: the ICM-42688-P driver on the IMU executor (`imu.rs`, FW-1 WP4)
+//! publishing `ImuSample` at 1 kHz on the topic bus, a thread-mode subscriber
+//! that counts what arrives, and the LED blink. The engineering link (FW-1 WP7) streams every `ImuSample` plus a
 //! 1 Hz `LinkStatus` over the ST-LINK VCP, by DMA from the non-cacheable
 //! region; `tools/fc-link` on the PC records it.
 
@@ -20,6 +19,7 @@
 #![no_main]
 
 mod board;
+mod imu;
 mod memory;
 
 use board::{Board, Leds};
@@ -31,14 +31,14 @@ use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartTx;
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use fc_msgs::{ImuSample, LinkStatus, Message};
+use fc_msgs::{LinkStatus, Message};
 use fc_platform::Bus;
 use {defmt_rtt as _, panic_probe as _};
 
 static IMU_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 
 /// The topic bus (FW-1 WP2). Drivers publish here, everything else subscribes.
-static BUS: Bus = Bus::new();
+pub(crate) static BUS: Bus = Bus::new();
 
 // Must match board::IMU_EXECUTOR_IRQ.
 #[interrupt]
@@ -61,48 +61,15 @@ async fn main(spawner: Spawner) {
     // Priority must be set before start(), which unmasks the vector.
     board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
-    imu_spawner.spawn(unwrap!(imu_tick()));
+    imu_spawner.spawn(unwrap!(imu::imu_task(board.imu)));
 
     spawner.spawn(unwrap!(imu_monitor()));
     spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(blink(board.leds)));
 
-    // Not used yet (WP4: imu, WP5/WP6: gps and i2c1). Forgotten rather than
-    // dropped so the buses stay configured instead of being shut down here.
-    core::mem::forget((board.imu, board.gps, board.i2c1, board.spare));
-}
-
-/// Placeholder for the IMU path: a 1 kHz tick that reports how late it wakes
-/// and publishes a fake `ImuSample` (flat and still, `valid` false) so the bus
-/// carries traffic across executors. Checks the IMU executor and the TIM12
-/// time driver together. WP4 replaces it with the ICM-42688-P driver.
-#[embassy_executor::task]
-async fn imu_tick() {
-    let period = Duration::from_hz(1000);
-    let mut ticker = Ticker::every(period);
-    let mut expected = Instant::now() + period;
-    let mut worst_us = 0u64;
-    let mut n = 0u32;
-    loop {
-        ticker.next().await;
-        BUS.imu.publish(ImuSample {
-            t_us: expected.as_micros(),
-            accel_b: [0.0, 0.0, -9.81],
-            valid: false,
-            ..ImuSample::default()
-        });
-        let late_us = Instant::now()
-            .checked_duration_since(expected)
-            .map_or(0, |d| d.as_micros());
-        worst_us = worst_us.max(late_us);
-        expected += period;
-        n += 1;
-        if n == 1000 {
-            info!("imu_tick: 1000 ticks, worst lateness {} us", worst_us);
-            n = 0;
-            worst_us = 0;
-        }
-    }
+    // Not used yet (WP5/WP6: gps and i2c1). Forgotten rather than dropped so
+    // the buses stay configured instead of being shut down here.
+    core::mem::forget((board.gps, board.i2c1, board.spare));
 }
 
 /// Thread-mode subscriber to the IMU topic: once a second, logs how many
