@@ -123,8 +123,13 @@ struct Stats {
     clipped: u32,
     timeouts: u32,
     spi_errors: u32,
-    /// Largest |period - 1000 µs|.
+    /// Largest change in period from one sample to the next, µs. Not the
+    /// distance from 1000 µs: the chip's clock is a few % off the MCU's, a
+    /// steady offset (logged as the mean period), not jitter.
     worst_jitter_us: u64,
+    prev_period_us: Option<u64>,
+    first_t_us: Option<u64>,
+    last_t_us: u64,
     /// Largest wake-to-published time, µs.
     worst_latency_us: u64,
 }
@@ -135,14 +140,23 @@ impl Stats {
         self.invalid += u32::from(!s.valid);
         self.clipped += u32::from(s.clip_count);
         if let Some(prev) = last_t {
-            self.worst_jitter_us = self.worst_jitter_us.max((t_us - prev).abs_diff(1000));
+            let period = t_us - prev;
+            if let Some(pp) = self.prev_period_us {
+                self.worst_jitter_us = self.worst_jitter_us.max(period.abs_diff(pp));
+            }
+            self.prev_period_us = Some(period);
         }
+        self.first_t_us.get_or_insert(t_us);
+        self.last_t_us = t_us;
         self.worst_latency_us = self.worst_latency_us.max(done_us - t_us);
     }
 
     fn log(&self) {
+        let span = self.last_t_us - self.first_t_us.unwrap_or(self.last_t_us);
+        let mean_period_us = span as f32 / (self.samples.max(2) - 1) as f32;
         info!(
-            "imu: 1000 samples, {} invalid, {} clipped, {} INT timeouts, {} SPI errors, jitter {} us, read+publish {} us",
+            "imu: 1000 samples, period {} us, {} invalid, {} clipped, {} INT timeouts, {} SPI errors, jitter {} us, read+publish {} us",
+            mean_period_us,
             self.invalid,
             self.clipped,
             self.timeouts,
