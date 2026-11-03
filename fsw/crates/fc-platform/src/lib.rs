@@ -31,6 +31,8 @@
 //! ```
 #![no_std]
 
+pub mod timing;
+
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use fc_msgs::{BaroSample, BatteryStatus, GpsFix, ImuSample, MagSample, RcInput};
