@@ -87,7 +87,7 @@ Transport delay is the time from the sample time `t_us` to the message being pub
 ## Hardware (2026-10)
 | Sensor | Part | Notes |
 |--------|------|-------|
-| IMU | TDK ICM-42688-P (Teyleten breakout) | FW-1 Stage A: 1 kHz ODR, data-ready reads, no decimation. Stage B: 8 kHz FIFO, 8:1 averaging in the driver |
+| IMU | TDK ICM-42688-P (Teyleten breakout) | FW-1 Stage A (`fc_drivers::icm42688`, 2026-11-03): 1 kHz ODR, ±2000 dps, ±16 g, INT1 data-ready, one 14-byte SPI burst per sample, chip AAF and UI filter at reset settings. Raw -32768 = no data (`valid` false); ±32767 counts as clipped. Stage B: 8 kHz FIFO, 8:1 averaging in the driver |
 | Mag | QMC5883 on the GPS module | L or P variant not known yet; modeled as QMC5883L (±8 G, 3000 LSB/G), 100 Hz. Mounted on the GPS mast, so its rotation is relative to the body |
 | Baro | Bosch BMP388 | Ordered. 50 Hz, pressure ×8 oversampling + IIR (drone setting). I2C or SPI per the board pin plan |
 | GPS | Walksnail WS-M181 (u-blox M10) | UBX NAV-PVT, 10 Hz (5 Hz option), ~100 ms latency |

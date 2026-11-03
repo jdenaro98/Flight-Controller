@@ -88,8 +88,17 @@ fn main() -> Result<()> {
         .timeout(Duration::from_millis(50))
         .open()
         .map_err(|e| format!("can't open {port_name}: {e}"))?;
-    // Drop whatever queued up before we started; the deframer would skip it
-    // anyway, but this keeps pc_s honest for the first rows.
+    // Drop whatever queued up before we started, so the first rows aren't
+    // stale frames from the last run. Clearing the OS buffer isn't enough:
+    // the ST-LINK keeps its own buffer and hands it over after the clear
+    // (bench 2026-11-03: five old samples, a false 82 s gap). So read and
+    // throw away for a moment, then clear once more.
+    let _ = port.clear(serialport::ClearBuffer::Input);
+    let drain_until = Instant::now() + Duration::from_millis(100);
+    let mut junk = [0u8; 4096];
+    while Instant::now() < drain_until {
+        let _ = port.read(&mut junk);
+    }
     let _ = port.clear(serialport::ClearBuffer::Input);
 
     let mut raw = if args.raw {

@@ -70,6 +70,16 @@ pub mod prio {
     pub const SLOW_IO: Priority = Priority::P7;
 }
 
+/// How the IMU chip sits on the board (ICD-005 `board.imu_rot`, `R_Brd_S`).
+/// Bench mounting: breakout flat, chip face up, the module's X arrow pointing
+/// forward. The chip's z then points up and its y left, which is FRD rotated
+/// 180° about x. Confirm with the sign checks (FW-1 "Done when" item 3) and
+/// change this, not the driver, if the breakout is mounted differently.
+pub const IMU_ROT: fc_hal::Rotation = fc_hal::Rotation::Roll180;
+/// How the board sits in the airframe (ICD-005 `board.rot_b_brd`, `R_B_Brd`).
+/// Moves to fc-params in M7.
+pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
+
 /// The vector the IMU executor runs on. Any vector whose peripheral is unused works.
 pub const IMU_EXECUTOR_IRQ: interrupt::Interrupt = interrupt::CEC;
 
@@ -133,7 +143,6 @@ pub struct Leds {
 }
 
 /// ICM-42688-P on SPI1, software chip select, data-ready on INT1.
-#[allow(dead_code)] // drivers pick these up in WP4-WP6
 pub struct ImuBus {
     pub spi: Spi<'static, Async, spi::mode::Master>,
     pub cs: Output<'static>,

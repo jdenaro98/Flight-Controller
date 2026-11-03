@@ -15,6 +15,19 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | `board.imu_pos_b` | [f32;3] | m | [0,0,0] | IMU position relative to the CG, body frame (lever arm) |
 | `board.imu_bus` | struct | | SPI1, CS=PA4, INT=PC4 | Board definition data, not tuned by the user |
 
+`ROT_*` values (`fc_hal::Rotation`, `u8` encoding; never renumber). Each names how the child frame is turned relative to its parent, as ZYX Euler angles in 90° steps; the matrix maps child to parent (`v_parent = R · v_child`), same as PX4's `ROTATION_*`. Drivers apply `R_B_S = R_B_Brd · R_Brd_S`.
+
+| Value | Name | Value | Name |
+|---|---|---|---|
+| 0 | `ROT_NONE` | 6 | `ROT_ROLL_180_YAW_180` (= pitch 180) |
+| 1 | `ROT_YAW_90` | 7 | `ROT_ROLL_180_YAW_270` |
+| 2 | `ROT_YAW_180` | 8 | `ROT_ROLL_90` |
+| 3 | `ROT_YAW_270` | 9 | `ROT_ROLL_270` |
+| 4 | `ROT_ROLL_180` | 10 | `ROT_PITCH_90` |
+| 5 | `ROT_ROLL_180_YAW_90` | 11 | `ROT_PITCH_270` |
+
+NUCLEO-H723ZG bench setup (2026-11-03): `board.imu_rot = ROT_ROLL_180` (breakout flat, chip face up, X arrow forward), `board.rot_b_brd = ROT_NONE`; constants in `fsw/boards/nucleo-h723zg/src/board.rs` until parameters exist (M7).
+
 ## FRAME (geometry and mass)
 | Param | Type | Unit | Example (5" quad-X) | Notes |
 |-------|------|------|---------------------|-------|
