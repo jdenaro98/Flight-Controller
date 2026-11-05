@@ -620,6 +620,7 @@ dependencies = [
 name = "fc-core"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "fc-hal",
  "fc-msgs",
 ]
@@ -850,6 +851,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embedded-hal-bus",
+ "fc-core",
  "fc-drivers",
  "fc-frame",
  "fc-hal",

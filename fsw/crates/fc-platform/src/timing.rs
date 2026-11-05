@@ -17,6 +17,16 @@ pub struct Window {
 }
 
 impl Window {
+    /// Empty, for `const` contexts (same as `Default`).
+    pub const fn new() -> Self {
+        Self {
+            n: 0,
+            sum: 0,
+            min: 0,
+            max: 0,
+        }
+    }
+
     pub fn add(&mut self, v: u32) {
         if self.n == 0 {
             self.min = v;

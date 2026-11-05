@@ -16,6 +16,7 @@
 //! | Compass (QMC5883) + baro (BMP388) SCL / SDA | I2C1, 400 kHz | PB8 / PB9 | D15 / D14 | DMA1 S5 TX, S6 RX |
 //! | Engineering link TX | USART3 | PD8 | ST-LINK VCP | DMA1 S4 TX |
 //! | LEDs LD1 / LD2 / LD3 | GPIO out | PB0 / PE1 / PB14 | on board | |
+//! | Watchdog | IWDG1 (LSI 32 kHz) | | | |
 //!
 //! Reserved for later (handed out unconfigured in [`Spare`]): TIM1 CH1-4 on
 //! PE9/PE11/PE13/PE14 and TIM8 CH1-4 on PC6-PC9 (motors), USART1 PB6/PB7 (RC),
@@ -35,6 +36,7 @@ use embassy_stm32::mode::Async;
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::usart::{self, Uart, UartTx};
+use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -61,7 +63,7 @@ pub const LINK_BAUD: u32 = 921_600;
 /// | P1 | EXTI15_10 | IMU INT1 timestamp (PD15); GPS PPS (PE10) shares the vector |
 /// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority` |
 /// | P3 | TIM8_BRK_TIM12 | embassy time driver (TIM12; TIM8's break IRQ shares the vector, unused) |
-/// | P5 | CEC | IMU executor (`InterruptExecutor`); the 1 kHz loop joins it in FW-2. CEC is otherwise unused |
+/// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task and the control loop (FW-2 WP1). CEC is otherwise unused |
 /// | P7 | USART2, I2C1_EV, I2C1_ER | GPS, compass, baro: low rate, must not jitter the IMU path |
 /// | thread | | GPS, mag, baro, telemetry, housekeeping tasks |
 pub mod prio {
@@ -257,6 +259,9 @@ pub struct Board {
     pub i2c1: I2c1,
     /// Engineering link out over the ST-LINK VCP. TX only for now.
     pub link_tx: UartTx<'static, Async>,
+    /// Independent watchdog, configured but not started; the control task
+    /// starts and feeds it (`control.rs`).
+    pub watchdog: IndependentWatchdog<'static, peripherals::IWDG1>,
     pub spare: Spare,
 }
 
@@ -312,6 +317,8 @@ impl Board {
         link_cfg.baudrate = LINK_BAUD;
         let link_tx = UartTx::new(p.USART3, p.PD8, p.DMA1_CH4, Irqs, link_cfg).unwrap();
 
+        let watchdog = IndependentWatchdog::new(p.IWDG1, crate::control::WATCHDOG_TIMEOUT_US);
+
         let spare = Spare {
             motors_a: (p.TIM1, p.PE9, p.PE11, p.PE13, p.PE14),
             motors_b: (p.TIM8, p.PC6, p.PC7, p.PC8, p.PC9),
@@ -335,6 +342,7 @@ impl Board {
             gps,
             i2c1,
             link_tx,
+            watchdog,
             spare,
         }
     }

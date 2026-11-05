@@ -26,7 +26,11 @@ pub const MAG_SAMPLE: u8 = 0x02;
 pub const BARO_SAMPLE: u8 = 0x03;
 pub const GPS_FIX: u8 = 0x04;
 pub const RC_INPUT: u8 = 0x05;
+/// ICD-004.
+pub const ACTUATOR_COMMAND: u8 = 0x30;
 /// Defined in ICD-001 but numbered with power, where `EscTelemetry` will join it.
 pub const BATTERY_STATUS: u8 = 0x40;
+/// Control-loop health (FW-2 WP1), carried on the engineering link (ICD-007).
+pub const LOOP_STATUS: u8 = 0x60;
 /// Engineering link health (ICD-007).
 pub const LINK_STATUS: u8 = 0xF0;

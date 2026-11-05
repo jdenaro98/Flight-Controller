@@ -5,6 +5,8 @@ Producer: `fsw_allocation`
 Consumer: `plant_propulsion` (sim) / ESC output driver (target) / HIL link (board -> PC)
 
 ## ActuatorCommand (1 kHz)
+Message ID 0x30 (`fc_msgs::ActuatorCommand`, `ICD_004_MAJOR` 0). Published by the control task on every step (FW-2 WP1); disarmed until bench arming (FW-2 WP4).
+
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
 | `t_us` | u64 | µs | Time the command was computed |

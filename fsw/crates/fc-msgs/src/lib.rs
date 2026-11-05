@@ -16,13 +16,17 @@
 //! ICD's major version and its `ICD_*_MAJOR` constant here in the same change.
 #![no_std]
 
+pub mod actuators;
 pub mod id;
 pub mod link;
 pub mod sensors;
+pub mod system;
 
+pub use actuators::ActuatorCommand;
 pub use link::LinkStatus;
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
+pub use system::LoopStatus;
 
 /// Microseconds since boot (ICD-000). The embassy time driver ticks at 1 MHz,
 /// so on the target this is `Instant::as_micros()`.
@@ -33,6 +37,9 @@ pub type Vec3 = [f32; 3];
 
 /// Major version of ICD-001 (sensor bus). Draft v0.1, so 0 until it is frozen.
 pub const ICD_001_MAJOR: u8 = 0;
+
+/// Major version of ICD-004 (actuator bus). Draft v0.1, so 0.
+pub const ICD_004_MAJOR: u8 = 0;
 
 /// Major version of ICD-007 (engineering link). Draft, so 0.
 pub const ICD_007_MAJOR: u8 = 0;
@@ -72,5 +79,7 @@ impl_message! {
     GpsFix => id::GPS_FIX, ICD_001_MAJOR;
     RcInput => id::RC_INPUT, ICD_001_MAJOR;
     BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
+    ActuatorCommand => id::ACTUATOR_COMMAND, ICD_004_MAJOR;
+    LoopStatus => id::LOOP_STATUS, ICD_007_MAJOR;
     LinkStatus => id::LINK_STATUS, ICD_007_MAJOR;
 }

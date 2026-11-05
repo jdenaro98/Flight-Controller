@@ -2,8 +2,8 @@
 //! `POSTCARD_MAX_SIZE`, and has a unique ID in the right range.
 
 use fc_msgs::{
-    id, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, LinkStatus, MagSample, MaxSize,
-    Message, RcInput,
+    id, ActuatorCommand, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, LinkStatus,
+    LoopStatus, MagSample, MaxSize, Message, RcInput,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -134,6 +134,38 @@ fn link_status_roundtrip() {
 }
 
 #[test]
+fn actuator_command_roundtrip() {
+    roundtrip(&ActuatorCommand {
+        t_us: 4_000_123,
+        motor: [0.0, 0.25, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+        num_motors: 4,
+        armed: true,
+    });
+    let off = ActuatorCommand::disarmed(7, 4);
+    assert!(!off.armed);
+    assert_eq!(off.motor, [0.0; 8]);
+    assert_eq!((off.t_us, off.num_motors), (7, 4));
+}
+
+#[test]
+fn loop_status_roundtrip() {
+    roundtrip(&LoopStatus {
+        t_us: 5_000_000,
+        steps: 4_890,
+        missed: 0,
+        overruns: 1,
+        imu_timeouts: 2,
+        dt_rejects: 1,
+        rate_hz: 978.3,
+        step_mean_us: 3.5,
+        step_max_us: 9.0,
+        latency_max_us: 21.0,
+        run_step_max_us: 12.5,
+        stage_max_us: [1.0, 0.5, 0.25, 0.5, 1.5, 2.0],
+    });
+}
+
+#[test]
 fn truncated_frame_is_an_error_not_a_panic() {
     let bytes = postcard::to_allocvec(&imu()).unwrap();
     for len in 0..bytes.len() {
@@ -149,6 +181,7 @@ fn default_messages_are_invalid() {
     assert!(!GpsFix::default().valid);
     assert!(!RcInput::default().valid);
     assert!(!BatteryStatus::default().valid);
+    assert!(!ActuatorCommand::default().armed);
     assert_eq!(GpsFix::default().fix(), Some(FixType::None));
 }
 
@@ -188,6 +221,8 @@ fn ids_unique_and_in_their_ranges() {
     }
     assert!(id::POWER.contains(&BatteryStatus::ID));
     assert!(id::LINK.contains(&LinkStatus::ID));
+    assert!(id::ACTUATORS.contains(&ActuatorCommand::ID));
+    assert!(id::SYSTEM.contains(&LoopStatus::ID));
     assert_eq!(ImuSample::NAME, "ImuSample");
 }
 

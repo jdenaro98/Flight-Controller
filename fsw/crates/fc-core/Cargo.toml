@@ -5,6 +5,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# defmt::Format on the public types, for logging on the target.
+defmt = ["dep:defmt", "fc-msgs/defmt"]
+
 [dependencies]
 fc-msgs.workspace = true
 fc-hal.workspace = true
+defmt = { version = "1", optional = true }

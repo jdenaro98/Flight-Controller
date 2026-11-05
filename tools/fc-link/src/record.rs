@@ -4,7 +4,8 @@
 use crate::csv::CsvRow;
 use fc_frame::{Deframer, Error, Frame};
 use fc_msgs::{
-    BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, MagSample, Message, RcInput,
+    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
+    MagSample, Message, RcInput,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -49,6 +50,7 @@ pub struct Recorder<S: Sink> {
     pub last_gps: Option<GpsFix>,
     pub last_mag: Option<MagSample>,
     pub last_baro: Option<BaroSample>,
+    pub last_loop: Option<LoopStatus>,
     /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
     /// from the start of this recording, not from the board's boot.
     first_board_missed: Option<u32>,
@@ -73,6 +75,7 @@ impl<S: Sink> Recorder<S> {
             last_gps: None,
             last_mag: None,
             last_baro: None,
+            last_loop: None,
             first_board_missed: None,
             synced: false,
         }
@@ -147,6 +150,12 @@ impl<S: Sink> Recorder<S> {
                     self.last_gps = Some(m);
                 }
             }
+            LoopStatus::ID => {
+                if let Some(m) = self.record::<LoopStatus>(f, pc_s)? {
+                    self.last_loop = Some(m);
+                }
+            }
+            ActuatorCommand::ID => drop(self.record::<ActuatorCommand>(f, pc_s)?),
             RcInput::ID => drop(self.record::<RcInput>(f, pc_s)?),
             BatteryStatus::ID => drop(self.record::<BatteryStatus>(f, pc_s)?),
             _ => self.count(|s| s.unknown_ids += 1),
@@ -313,8 +322,10 @@ mod tests {
             ..Default::default()
         }));
         s.extend(frame(&LinkStatus::default()));
+        s.extend(frame(&LoopStatus::default()));
+        s.extend(frame(&ActuatorCommand::default()));
         r.feed(&s, 0.0).unwrap();
-        assert_eq!(r.sink.files.len(), 7);
+        assert_eq!(r.sink.files.len(), 9);
         for name in r.sink.files.keys() {
             let csv = text(&r, name);
             let lines: Vec<_> = csv.lines().collect();

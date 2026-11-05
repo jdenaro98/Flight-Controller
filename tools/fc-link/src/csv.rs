@@ -3,7 +3,10 @@
 //! column, `pc_s`, is when the PC received the frame, in seconds since the
 //! recording started; `t_us` is the board's sample time.
 
-use fc_msgs::{BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, MagSample, RcInput};
+use fc_msgs::{
+    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
+    MagSample, RcInput,
+};
 use std::fmt::Write;
 
 pub trait CsvRow {
@@ -152,5 +155,51 @@ impl CsvRow for LinkStatus {
             self.t_us, self.frames_sent, self.imu_missed, self.tx_errors
         )
         .unwrap();
+    }
+}
+
+impl CsvRow for LoopStatus {
+    const FILE: &'static str = "loop_status.csv";
+    fn header() -> String {
+        "t_us,steps,missed,overruns,imu_timeouts,dt_rejects,rate_hz,step_mean_us,step_max_us,\
+latency_max_us,run_step_max_us,stage_max_us_est,stage_max_us_mode,stage_max_us_pos,\
+stage_max_us_att,stage_max_us_rate,stage_max_us_alloc"
+            .into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(
+            out,
+            "{},{},{},{},{},{},{},{},{},{},{}",
+            self.t_us,
+            self.steps,
+            self.missed,
+            self.overruns,
+            self.imu_timeouts,
+            self.dt_rejects,
+            self.rate_hz,
+            self.step_mean_us,
+            self.step_max_us,
+            self.latency_max_us,
+            self.run_step_max_us
+        )
+        .unwrap();
+        for v in self.stage_max_us {
+            write!(out, ",{v}").unwrap();
+        }
+    }
+}
+
+impl CsvRow for ActuatorCommand {
+    const FILE: &'static str = "actuator.csv";
+    fn header() -> String {
+        let motors: Vec<String> = (0..8).map(|i| format!("motor_{i}")).collect();
+        format!("t_us,{},num_motors,armed", motors.join(","))
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        for m in self.motor {
+            write!(out, ",{m}").unwrap();
+        }
+        write!(out, ",{},{}", self.num_motors, self.armed as u8).unwrap();
     }
 }

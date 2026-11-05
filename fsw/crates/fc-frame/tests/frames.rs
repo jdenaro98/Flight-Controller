@@ -2,7 +2,9 @@
 //! resynchronisation and version checks.
 
 use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN};
-use fc_msgs::{BaroSample, GpsFix, ImuSample, LinkStatus, Message, RcInput};
+use fc_msgs::{
+    ActuatorCommand, BaroSample, GpsFix, ImuSample, LinkStatus, LoopStatus, Message, RcInput,
+};
 
 fn imu(t_us: u64) -> ImuSample {
     ImuSample {
@@ -90,6 +92,21 @@ fn every_message_roundtrips_within_its_bound() {
         frames_sent: u32::MAX,
         imu_missed: u32::MAX,
         tx_errors: u32::MAX,
+    });
+    check(ActuatorCommand {
+        t_us: u64::MAX,
+        motor: [1.0; 8],
+        num_motors: 8,
+        armed: true,
+    });
+    check(LoopStatus {
+        t_us: u64::MAX,
+        steps: u32::MAX,
+        missed: u32::MAX,
+        overruns: u32::MAX,
+        imu_timeouts: u32::MAX,
+        dt_rejects: u32::MAX,
+        ..Default::default()
     });
 }
 

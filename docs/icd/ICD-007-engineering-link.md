@@ -52,6 +52,7 @@ wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
 | `GpsFix` | 0x04 | every fix on the bus (10 Hz) | ICD-001. From FW-1 WP5 |
 | `MagSample` | 0x02 | every sample on the bus (100 Hz) | ICD-001. From FW-1 WP6 |
 | `BaroSample` | 0x03 | every sample on the bus (50 Hz) | ICD-001. From FW-1 WP6b |
+| `LoopStatus` | 0x60 | 1 Hz | Control-loop health, below. From FW-2 WP1 |
 | Other ICD-001 messages | | as their drivers publish them | |
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed`.
@@ -63,6 +64,23 @@ One frame is in flight at a time. If the UART is still busy when a newer IMU sam
 | `frames_sent` | u32 | count | Since boot, wraps. Excludes this frame |
 | `imu_missed` | u32 | count | `ImuSample`s published but not sent (link busy). Since boot, wraps |
 | `tx_errors` | u32 | count | Frames that failed to encode or to send. Since boot, wraps |
+
+## LoopStatus (1 Hz)
+From the control task (`fsw/boards/nucleo-h723zg/src/control.rs`, FW-2 WP1). Counters are cumulative since boot and wrap; times are for the last second unless noted. `fc-link` writes it to `loop_status.csv`.
+
+| Field | Type | Unit | Notes |
+|---|---|---|---|
+| `t_us` | u64 | µs | Board time when the window closed |
+| `steps` | u32 | count | Control steps, one per `ImuSample` |
+| `missed` | u32 | count | `ImuSample`s the loop never stepped on (busy when the next arrived) |
+| `overruns` | u32 | count | Steps longer than the step budget (`control::STEP_BUDGET_US`, 200 µs) |
+| `imu_timeouts` | u32 | count | No `ImuSample` for 5 ms; the loop commanded the motors off |
+| `dt_rejects` | u32 | count | Steps whose sample-time `dt` was outside 250-5000 µs (used the nominal 1 ms) |
+| `rate_hz` | f32 | Hz | Steps per second (~978 with the ICM's clock) |
+| `step_mean_us`, `step_max_us` | f32 | µs | Loop wake → `ActuatorCommand` published |
+| `latency_max_us` | f32 | µs | IMU INT1 edge → `ActuatorCommand` published |
+| `run_step_max_us` | f32 | µs | Worst step since boot |
+| `stage_max_us` | [f32;6] | µs | Worst time per stage: estimator, mode logic, position, attitude, rate, allocation |
 
 ## Drop accounting
 Three counters together show where samples go missing, which is what FW-1 "Done when" item 1 (zero dropped IMU samples over 10 minutes) needs:

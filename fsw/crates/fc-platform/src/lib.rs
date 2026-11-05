@@ -31,11 +31,14 @@
 //! ```
 #![no_std]
 
+pub mod loop_monitor;
 pub mod timing;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
-use fc_msgs::{BaroSample, BatteryStatus, GpsFix, ImuSample, MagSample, RcInput};
+use fc_msgs::{
+    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LoopStatus, MagSample, RcInput,
+};
 
 /// The lock every topic uses. Safe across executors and interrupt priorities.
 pub type BusMutex = CriticalSectionRawMutex;
@@ -144,6 +147,8 @@ impl<T: Clone, const N: usize> Subscriber<'_, T, N> {
 /// - GPS: estimator, link, OSD, MAVLink.
 /// - RC: mode logic, link, logger.
 /// - Battery: mode logic, link, OSD, MAVLink.
+/// - Actuator command: ESC output driver (FW-2 WP2), link, logger.
+/// - Loop status: link, health.
 pub mod slots {
     pub const IMU: usize = 4;
     pub const MAG: usize = 3;
@@ -151,9 +156,11 @@ pub mod slots {
     pub const GPS: usize = 4;
     pub const RC: usize = 3;
     pub const BATTERY: usize = 4;
+    pub const ACTUATOR: usize = 3;
+    pub const LOOP_STATUS: usize = 2;
 }
 
-/// Every ICD-001 topic. The board declares one `static BUS: Bus = Bus::new();`
+/// Every ICD-001 topic, the ICD-004 command, and loop health. The board declares one `static BUS: Bus = Bus::new();`
 /// and hands `&'static Bus` (or single topics) to its tasks.
 pub struct Bus {
     pub imu: Topic<ImuSample, { slots::IMU }>,
@@ -162,6 +169,8 @@ pub struct Bus {
     pub gps: Topic<GpsFix, { slots::GPS }>,
     pub rc: Topic<RcInput, { slots::RC }>,
     pub battery: Topic<BatteryStatus, { slots::BATTERY }>,
+    pub actuator: Topic<ActuatorCommand, { slots::ACTUATOR }>,
+    pub loop_status: Topic<LoopStatus, { slots::LOOP_STATUS }>,
 }
 
 impl Bus {
@@ -173,6 +182,8 @@ impl Bus {
             gps: Topic::new(),
             rc: Topic::new(),
             battery: Topic::new(),
+            actuator: Topic::new(),
+            loop_status: Topic::new(),
         }
     }
 }
