@@ -2,3 +2,5 @@
 //! Pure logic with no hardware access, so it builds and is unit-tested on the
 //! host and runs in the SIL harness against the Simulink models.
 #![no_std]
+
+pub mod control_loop;

@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 fc-msgs = { workspace = true, features = ["defmt"] }
 fc-platform.workspace = true
+fc-core = { workspace = true, features = ["defmt"] }
 fc-frame = { workspace = true, features = ["defmt"] }
 embassy-futures = "0.1"
 fc-hal = { workspace = true, features = ["defmt"] }

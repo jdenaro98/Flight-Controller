@@ -5,7 +5,7 @@
 //!
 //! Two executors (FW-1 WP1):
 //! - the IMU executor, an `InterruptExecutor` at `prio::IMU_EXECUTOR`, for the
-//!   IMU path (the 1 kHz control loop joins it in FW-2);
+//!   IMU path and the control loop (FW-2 WP1, `control.rs`);
 //! - the thread-mode executor from `#[embassy_executor::main]`, for GPS, mag,
 //!   baro, telemetry and housekeeping.
 //!
@@ -21,14 +21,20 @@
 //! at 50 Hz on the same bus; a thread-mode subscriber that counts IMU samples;
 //! and the LED blink. The engineering link (FW-1 WP7) streams every
 //! `ImuSample`, `GpsFix`, `MagSample` and `BaroSample` plus a 1 Hz `LinkStatus`
-//! over the ST-LINK VCP, by DMA from the non-cacheable region; `tools/fc-link`
-//! on the PC records it.
+//! and `LoopStatus` over the ST-LINK VCP, by DMA from the non-cacheable
+//! region; `tools/fc-link` on the PC records it.
+//!
+//! Control loop (FW-2 WP1, `control.rs`): one flight-core step per
+//! `ImuSample` on the IMU executor, publishing an `ActuatorCommand` (always
+//! disarmed until WP4) and a 1 Hz `LoopStatus`; it also feeds the IWDG
+//! watchdog while the thread-mode `heartbeat` task keeps running.
 
 #![no_std]
 #![no_main]
 
 mod baro;
 mod board;
+mod control;
 mod gps;
 mod imu;
 mod mag;
@@ -38,7 +44,7 @@ mod timing;
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::select::{select5, Either5};
+use embassy_futures::select::{select6, Either6};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
@@ -62,6 +68,7 @@ unsafe fn CEC() {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(board::config());
+    control::log_reset_cause();
     let board = Board::new(p);
 
     let mut cp = cortex_m::Peripherals::take().unwrap();
@@ -76,6 +83,8 @@ async fn main(spawner: Spawner) {
     board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
     imu_spawner.spawn(unwrap!(imu::imu_task(board.imu)));
+    imu_spawner.spawn(unwrap!(control::control_task(board.watchdog)));
+    spawner.spawn(unwrap!(control::heartbeat()));
 
     spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
     spawner.spawn(unwrap!(gps::pps_task(board.gps.pps)));
@@ -88,6 +97,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
     spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
     spawner.spawn(unwrap!(imu_monitor()));
+    spawner.spawn(unwrap!(loop_log()));
     spawner.spawn(unwrap!(cpu_load()));
     spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(blink(board.leds)));
@@ -118,8 +128,47 @@ async fn imu_monitor() {
     }
 }
 
-/// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample` and `BaroSample` from
-/// the bus and a `LinkStatus` once a second, framed by `fc-frame` and sent over the
+/// Prints the control loop's 1 Hz `LoopStatus` (FW-2 WP1) from thread mode,
+/// so the IMU executor never spends time in defmt. A run-long line every 10 s
+/// gives the totals for a long test.
+#[embassy_executor::task]
+async fn loop_log() {
+    let mut rx = unwrap!(BUS.loop_status.subscribe());
+    let mut n = 0u32;
+    loop {
+        let s = rx.next().await.msg;
+        let st = s.stage_max_us;
+        info!(
+            "loop: {} Hz, step {}/{} us (mean/max), edge->cmd max {} us, stages max est {} ml {} pos {} att {} rate {} alloc {} us",
+            s.rate_hz,
+            s.step_mean_us,
+            s.step_max_us,
+            s.latency_max_us,
+            st[0],
+            st[1],
+            st[2],
+            st[3],
+            st[4],
+            st[5]
+        );
+        n += 1;
+        if n.is_multiple_of(10) {
+            info!(
+                "loop run: {} steps, {} missed, {} overruns (> {} us), {} IMU timeouts, {} dt rejects, worst step {} us",
+                s.steps,
+                s.missed,
+                s.overruns,
+                control::STEP_BUDGET_US,
+                s.imu_timeouts,
+                s.dt_rejects,
+                s.run_step_max_us
+            );
+        }
+    }
+}
+
+/// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample`, `BaroSample` and
+/// `LoopStatus` from the bus and a `LinkStatus` once a second, framed by `fc-frame` and sent over the
 /// ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
 ///
 /// One frame is in flight at a time. If the UART is still busy when the next
@@ -133,27 +182,30 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut gps = unwrap!(BUS.gps.subscribe());
     let mut mag = unwrap!(BUS.mag.subscribe());
     let mut baro = unwrap!(BUS.baro.subscribe());
+    let mut loop_status = unwrap!(BUS.loop_status.subscribe());
     let mut status_tick = Ticker::every(Duration::from_secs(1));
     let mut status = LinkStatus::default();
 
     loop {
-        match select5(
+        match select6(
             imu.next(),
             gps.next(),
             mag.next(),
             baro.next(),
+            loop_status.next(),
             status_tick.next(),
         )
         .await
         {
-            Either5::First(update) => {
+            Either6::First(update) => {
                 status.imu_missed = status.imu_missed.wrapping_add(update.missed);
                 send(&mut tx, buf, &update.msg, &mut status).await;
             }
-            Either5::Second(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either5::Third(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either5::Fourth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either5::Fifth(()) => {
+            Either6::Second(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Third(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Fourth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Fifth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Sixth(()) => {
                 let msg = LinkStatus {
                     t_us: Instant::now().as_micros(),
                     ..status

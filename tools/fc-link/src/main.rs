@@ -215,6 +215,18 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
             if b.valid { "" } else { " (invalid)" }
         );
     }
+    if let Some(l) = &rec.last_loop {
+        line += &format!(
+            "  loop {:.0} Hz step {:.1}/{:.1} us lat {:.1} us missed {} overruns {} timeouts {}",
+            l.rate_hz,
+            l.step_mean_us,
+            l.step_max_us,
+            l.latency_max_us,
+            l.missed,
+            l.overruns,
+            l.imu_timeouts
+        );
+    }
     if w.icd_mismatches > 0 {
         line += "  ICD VERSION MISMATCH: rebuild fc-link from the firmware's commit";
     }

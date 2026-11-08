@@ -18,7 +18,8 @@
 
 use crc::{Crc, CRC_16_IBM_3740};
 use fc_msgs::{
-    BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, MagSample, MaxSize, Message, RcInput,
+    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
+    MagSample, MaxSize, Message, RcInput,
 };
 
 const CRC16: Crc<u16> = Crc::<u16>::new(&CRC_16_IBM_3740);
@@ -60,7 +61,13 @@ pub const MAX_PAYLOAD: usize = max(
     ),
     max(
         max(RcInput::POSTCARD_MAX_SIZE, BatteryStatus::POSTCARD_MAX_SIZE),
-        LinkStatus::POSTCARD_MAX_SIZE,
+        max(
+            LinkStatus::POSTCARD_MAX_SIZE,
+            max(
+                ActuatorCommand::POSTCARD_MAX_SIZE,
+                LoopStatus::POSTCARD_MAX_SIZE,
+            ),
+        ),
     ),
 );
 
