@@ -40,3 +40,18 @@ impl ActuatorCommand {
         }
     }
 }
+
+/// Per-motor speed from the ESCs (ICD-004, optional): bidirectional DShot
+/// eRPM or ESC telemetry. Used later by RPM notch filtering and autotune.
+/// Nothing publishes it in FW-2 (bidirectional DShot is the WP2 stretch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ActuatorFeedback {
+    /// Time the speeds were received, µs.
+    pub t_us: TimeUs,
+    /// Mechanical speed, rev/min: electrical RPM already divided by
+    /// `esc.pole_pairs` (ICD-005). Index = ICD-005 motor index.
+    pub rpm: [f32; MAX_MOTORS],
+    /// `rpm[i]` is fresh and passed its checksum.
+    pub valid: [bool; MAX_MOTORS],
+}

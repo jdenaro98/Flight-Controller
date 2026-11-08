@@ -15,7 +15,10 @@
 //! wake time is used and counted.
 //!
 //! WP8 timing, all from the cycle counter and logged once a second, with a
-//! run-long summary every 10 s:
+//! run-long summary every 10 s. The IMU task only hands a copy of its
+//! counters to [`imu_log`], which prints them from thread mode (FW-2 WP2): a
+//! defmt line on the IMU executor took ~100 µs and showed up as the worst
+//! INT1 edge → command latency once a second.
 //! - period and period jitter between INT1 edges (the chip's clock as the MCU
 //!   sees it, plus interrupt latency),
 //! - edge → task wake and edge → published latency (ICD-001: ≤ 250 µs),
@@ -30,6 +33,8 @@ use crate::memory;
 use crate::timing;
 use crate::BUS;
 use defmt::{error, info, warn};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Delay, Duration, Instant, Timer};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use fc_drivers::gyro_bias::GyroBias;
@@ -51,6 +56,10 @@ const BIAS_MAX_SPREAD_RADPS: f32 = 0.03;
 const GAP_CYCLES: u32 = timing::CPU_HZ / 1000 * 3 / 2;
 /// Nominal chip period in cycles, for counting how many samples a gap lost.
 const NOMINAL_CYCLES: u32 = timing::CPU_HZ / 1000;
+
+/// The last finished 1000-sample window, for [`imu_log`]. A window the log
+/// task hasn't printed yet is overwritten by the next one.
+static REPORT: Signal<CriticalSectionRawMutex, Stats> = Signal::new();
 
 #[embassy_executor::task]
 pub async fn imu_task(bus: ImuBus) {
@@ -172,8 +181,9 @@ pub async fn imu_task(bus: ImuBus) {
                 let done = timing::now();
                 stats.record(edge.map(|e| done.wrapping_sub(e)), &sample);
                 if stats.samples == 1000 {
-                    stats.log();
-                    stats.next_window();
+                    stats.close_window();
+                    REPORT.signal(stats);
+                    stats.reset_window();
                 }
             }
         }
@@ -188,8 +198,21 @@ fn invalid(t_us: u64) -> fc_msgs::ImuSample {
     }
 }
 
+/// Prints the IMU task's once-a-second summary and, every 10 s, the run-long
+/// totals. Thread mode, so the formatting never delays the IMU executor.
+#[embassy_executor::task]
+pub async fn imu_log() {
+    loop {
+        let s = REPORT.wait().await;
+        s.log();
+        if s.run.windows.is_multiple_of(10) {
+            s.log_run();
+        }
+    }
+}
+
 /// Once-a-second health and timing summary, plus run-long worst cases.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Stats {
     samples: u32,
     invalid: u32,
@@ -215,7 +238,7 @@ struct Stats {
 }
 
 /// Since boot, logged every 10 s; the WP8 10-minute numbers come from here.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct RunTotals {
     windows: u32,
     samples: u64,
@@ -251,7 +274,8 @@ impl Stats {
         }
     }
 
-    fn next_window(&mut self) {
+    /// Fold the finished window into the run totals.
+    fn close_window(&mut self) {
         let r = &mut self.run;
         r.windows += 1;
         r.samples += u64::from(self.samples);
@@ -265,10 +289,10 @@ impl Stats {
         r.worst_step = r.worst_step.max(self.periods.worst_step);
         r.wake_latency.merge(&self.wake_latency);
         r.publish_latency.merge(&self.publish_latency);
-        if r.windows.is_multiple_of(10) {
-            self.log_run();
-        }
+    }
 
+    /// Start the next window (run totals stay).
+    fn reset_window(&mut self) {
         self.samples = 0;
         self.invalid = 0;
         self.clipped = 0;

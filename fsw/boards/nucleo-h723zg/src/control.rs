@@ -5,7 +5,8 @@
 //! interrupt executor (`prio::IMU_EXECUTOR`), wakes on it, runs the flight
 //! core's stages (each at its ICD-000 rate, see `fc_core::control_loop`) and
 //! publishes an `ActuatorCommand`. In FW-2 every stage is a stub and the
-//! command is always disarmed; the motor output driver (WP2) subscribes to it.
+//! command is always disarmed; the motor output driver (`motors.rs`, WP2)
+//! subscribes to it and sends it to the ESCs right after this step.
 //!
 //! Health, from the DWT cycle counter, goes out as a 1 Hz `LoopStatus` on the
 //! bus (the link streams it, `loop_log` in `main.rs` prints it), so this task
@@ -97,6 +98,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 });
                 BUS.actuator.publish(cmd);
                 let done = timing::now();
+                crate::motors::command_published(done);
                 let latency = Some(done.wrapping_sub(edge)).filter(|&l| l < MAX_LATENCY_CYCLES);
                 mon.step(
                     done.wrapping_sub(wake),
@@ -108,6 +110,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
             Err(_) => {
                 BUS.actuator
                     .publish(core.imu_timeout(Instant::now().as_micros()));
+                crate::motors::command_published(timing::now());
                 if imu_seen {
                     mon.imu_timeout();
                 }

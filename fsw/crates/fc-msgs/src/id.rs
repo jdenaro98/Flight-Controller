@@ -28,6 +28,8 @@ pub const GPS_FIX: u8 = 0x04;
 pub const RC_INPUT: u8 = 0x05;
 /// ICD-004.
 pub const ACTUATOR_COMMAND: u8 = 0x30;
+/// ICD-004, optional ESC speed feedback.
+pub const ACTUATOR_FEEDBACK: u8 = 0x31;
 /// Defined in ICD-001 but numbered with power, where `EscTelemetry` will join it.
 pub const BATTERY_STATUS: u8 = 0x40;
 /// Control-loop health (FW-2 WP1), carried on the engineering link (ICD-007).
