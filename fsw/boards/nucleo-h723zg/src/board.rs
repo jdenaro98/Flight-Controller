@@ -18,12 +18,13 @@
 //! | LEDs LD1 / LD2 / LD3 | GPIO out | PB0 / PE1 / PB14 | on board | |
 //! | Watchdog | IWDG1 (LSI 32 kHz) | | | |
 //! | Motors 1-4 (DShot600 to the 4-in-1 ESC) | TIM1 CH1-CH4 | PE9 / PE11 / PE13 / PE14 | D6 / D5 / D3 / D38 | DMA2 S0 (TIM1_UP burst) |
+//! | RC receiver (ELRS, CRSF) TX / RX | USART1, 420000 baud | PB6 / PB7 | morpho | DMA2 S3 TX, S2 RX |
 //!
 //! Reserved for later (handed out unconfigured in [`Spare`]): TIM8 CH1-4 on
-//! PC6-PC9 (motors 5-8), USART1 PB6/PB7 (RC),
+//! PC6-PC9 (motors 5-8),
 //! UART4 PD1/PD0 (ground station), UART7 PE8/PE7 (VTX OSD), UART5 PC12/PD2
 //! (ESC telemetry), ADC1 PA3/PC0 (battery), USB_OTG_HS PA11/PA12, SPI4
-//! PE2/PE5/PE6 (spare bus), and DMA1 S7 plus DMA2 S1-S7.
+//! PE2/PE5/PE6 (spare bus), and DMA1 S7 plus DMA2 S1 and S4-S7.
 //!
 //! The DShot loopback self-test (`examples/dshot_loopback.rs`) captures on
 //! TIM2 CH1, PA0 (D32), with DMA2 S1; the main firmware leaves both alone.
@@ -58,6 +59,18 @@ pub const GPS_BAUD: u32 = 115_200;
 pub const I2C1_HZ: u32 = 400_000;
 /// ST-LINK virtual COM port. 130 MHz / 921600 rounds to 0.04 % error.
 pub const LINK_BAUD: u32 = 921_600;
+/// CRSF from the ELRS receiver. 130 MHz / 420000 = 309.5, so BRR 310 and
+/// 0.16 % error, well inside the receiver's tolerance.
+pub const RC_BAUD: u32 = 420_000;
+/// ICD-005 `rc.map`: 1-based channel for roll, pitch, yaw, throttle, arm,
+/// mode, RTL. Set for EdgeTX's default AETR order (throttle on channel 3,
+/// yaw on 4), not the ICD's [1..7] default; ELRS wants the arm switch on
+/// channel 5. Change this, not the driver, if the radio's mixer differs.
+/// Moves to fc-params in M7.
+pub const RC_MAP: [u8; 7] = [1, 2, 4, 3, 5, 6, 7];
+/// No channels frame for this long: `RcInput.valid` goes false (FW-2 "Done
+/// when" item 4). ELRS sends channels at 50-500 Hz, so this is 5+ packets.
+pub const RC_TIMEOUT_US: u64 = 100_000;
 
 /// Interrupt priorities. The H723 has 4 priority bits; P0 is the highest.
 /// Short ISRs that only capture a timestamp or wake a task sit above the
@@ -70,8 +83,8 @@ pub const LINK_BAUD: u32 = 921_600;
 /// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority`. DMA2 S0 is the DShot burst (FW-2 WP2); TIM1 itself raises no interrupt |
 /// | P3 | TIM8_BRK_TIM12 | embassy time driver (TIM12; TIM8's break IRQ shares the vector, unused) |
 /// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task, control loop (FW-2 WP1) and motor output (WP2). CEC is otherwise unused |
-/// | P7 | USART2, I2C1_EV, I2C1_ER | GPS, compass, baro: low rate, must not jitter the IMU path |
-/// | thread | | GPS, mag, baro, telemetry, housekeeping tasks |
+/// | P7 | USART1, USART2, I2C1_EV, I2C1_ER | RC, GPS, compass, baro: low rate, must not jitter the IMU path |
+/// | thread | | RC, GPS, mag, baro, telemetry, housekeeping tasks |
 pub mod prio {
     use super::Priority;
 
@@ -119,6 +132,7 @@ pub type I2c1Device = I2cDevice<'static, CriticalSectionRawMutex, I2c1>;
 bind_interrupts!(pub struct Irqs {
     // The edge stamp first, while the IMU line's pending bit is still set.
     EXTI15_10 => crate::timing::ImuEdgeStamp, exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
+    USART1 => usart::InterruptHandler<peripherals::USART1>;
     USART2 => usart::InterruptHandler<peripherals::USART2>;
     I2C1_EV => i2c::EventInterruptHandler<peripherals::I2C1>;
     I2C1_ER => i2c::ErrorInterruptHandler<peripherals::I2C1>;
@@ -130,6 +144,8 @@ bind_interrupts!(pub struct Irqs {
     DMA1_STREAM5 => dma::InterruptHandler<peripherals::DMA1_CH5>;
     DMA1_STREAM6 => dma::InterruptHandler<peripherals::DMA1_CH6>;
     DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
+    DMA2_STREAM2 => dma::InterruptHandler<peripherals::DMA2_CH2>;
+    DMA2_STREAM3 => dma::InterruptHandler<peripherals::DMA2_CH3>;
 });
 
 /// 520 MHz from the 8 MHz clock the on-board ST-LINK feeds into HSE (bypass mode).
@@ -166,6 +182,7 @@ pub fn config() -> Config {
 pub fn set_irq_priorities() {
     interrupt::EXTI15_10.set_priority(prio::IMU_INT);
     interrupt::TIM8_BRK_TIM12.set_priority(prio::TIME_DRIVER);
+    interrupt::USART1.set_priority(prio::SLOW_IO);
     interrupt::USART2.set_priority(prio::SLOW_IO);
     interrupt::I2C1_EV.set_priority(prio::SLOW_IO);
     interrupt::I2C1_ER.set_priority(prio::SLOW_IO);
@@ -208,11 +225,6 @@ pub struct Spare {
         Peri<'static, peripherals::PC8>,
         Peri<'static, peripherals::PC9>,
     ),
-    pub rc: (
-        Peri<'static, peripherals::USART1>,
-        Peri<'static, peripherals::PB6>, // TX
-        Peri<'static, peripherals::PB7>, // RX
-    ),
     pub gcs_radio: (
         Peri<'static, peripherals::UART4>,
         Peri<'static, peripherals::PD1>, // TX
@@ -247,8 +259,6 @@ pub struct Spare {
     pub dma1_ch7: Peri<'static, peripherals::DMA1_CH7>,
     pub dma2: (
         Peri<'static, peripherals::DMA2_CH1>,
-        Peri<'static, peripherals::DMA2_CH2>,
-        Peri<'static, peripherals::DMA2_CH3>,
         Peri<'static, peripherals::DMA2_CH4>,
         Peri<'static, peripherals::DMA2_CH5>,
         Peri<'static, peripherals::DMA2_CH6>,
@@ -269,6 +279,8 @@ pub struct Board {
     /// starts and feeds it (`control.rs`).
     pub watchdog: IndependentWatchdog<'static, peripherals::IWDG1>,
     pub motors: MotorPort,
+    /// ELRS receiver on USART1 (CRSF). `rc.rs` drives it.
+    pub rc: Uart<'static, Async>,
     pub spare: Spare,
 }
 
@@ -341,9 +353,15 @@ impl Board {
             dma: p.DMA2_CH0,
         };
 
+        // CRSF is 8N1, not inverted. The pull-up keeps an unplugged receiver's
+        // line idle instead of floating into framing errors.
+        let mut rc_cfg = usart::Config::default();
+        rc_cfg.baudrate = RC_BAUD;
+        rc_cfg.rx_pull = Pull::Up;
+        let rc = Uart::new(p.USART1, p.PB7, p.PB6, p.DMA2_CH3, p.DMA2_CH2, Irqs, rc_cfg).unwrap();
+
         let spare = Spare {
             motors_b: (p.TIM8, p.PC6, p.PC7, p.PC8, p.PC9),
-            rc: (p.USART1, p.PB6, p.PB7),
             gcs_radio: (p.UART4, p.PD1, p.PD0),
             vtx_osd: (p.UART7, p.PE8, p.PE7),
             esc_telemetry: (p.UART5, p.PC12, p.PD2),
@@ -351,9 +369,7 @@ impl Board {
             usb: (p.USB_OTG_HS, p.PA11, p.PA12),
             spi4: (p.SPI4, p.PE2, p.PE5, p.PE6),
             dma1_ch7: p.DMA1_CH7,
-            dma2: (
-                p.DMA2_CH1, p.DMA2_CH2, p.DMA2_CH3, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7,
-            ),
+            dma2: (p.DMA2_CH1, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7),
         };
 
         Self {
@@ -364,6 +380,7 @@ impl Board {
             link_tx,
             watchdog,
             motors,
+            rc,
             spare,
         }
     }

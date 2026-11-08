@@ -63,6 +63,8 @@ Kept here because it's a hardware input with the same abstraction rule (protocol
 
 Channel conventions after the driver's mapping (`fsw_mode_logic`, 2026-10-30): roll +1 = right, pitch +1 = stick forward (nose down), yaw +1 = right (clockwise seen from above), throttle 0..1, switches −1..+1. Which channel is which is ICD-005 `rc.map`. Bus `RcInput` in `models/common/define_buses.m`.
 
+`channels` stay in receiver order (channel 1 = index 0); mode logic applies `rc.map`. The driver uses the map only to find the throttle channel, scaled 0..1; every other channel is −1..+1, clipped. CRSF driver (FW-2 WP3, `fc_drivers::crsf`): wire value 172 → −1, 992 → 0, 1811 → +1; `t_us` = time the frame's last byte was read; `rssi` = uplink link quality (%) from `LINK_STATISTICS`; `failsafe` when that quality is 0; `valid` false after 100 ms without a channels frame (ELRS stops sending channels in failsafe), republished every 100 ms while lost, holding the last channels.
+
 ## BatteryStatus (10-50 Hz)
 Pack voltage from the board's ADC divider (added 2026-10-30 for `fsw_mode_logic`'s battery failsafe). Same abstraction rule: the driver scales to volts.
 | Field | Type | Unit | Notes |

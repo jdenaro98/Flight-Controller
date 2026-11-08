@@ -146,7 +146,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | Param | Type | Notes |
 |-------|------|-------|
 | `rc.protocol` | enum | CRSF, SBUS, ... |
-| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, RTL switch (0 = no RTL switch). Default [1..7]. Sim: `ml.rc_map` |
+| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, RTL switch (0 = no RTL switch). Default [1..7]. Sim: `ml.rc_map`. NUCLEO bench (FW-2 WP3): [1, 2, 4, 3, 5, 6, 7] for EdgeTX's AETR order, `RC_MAP` in `board.rs` |
 | `rc.rates` | struct | Stick-to-rate curves for acro: `ml.acro_rate_max` [600, 600, 400] °/s and `ml.acro_expo` 0.4 per axis |
 
 ## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)

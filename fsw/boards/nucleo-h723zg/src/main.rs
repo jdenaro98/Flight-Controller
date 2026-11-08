@@ -32,6 +32,10 @@
 //! Motor output (FW-2 WP2, `motors.rs`): DShot600 on TIM1 CH1-4, sent by the
 //! IMU executor right after each control step. Disarmed commands, a stale
 //! command or a reset all mean motor stop.
+//!
+//! RC input (FW-2 WP3, `rc.rs`): an ELRS receiver speaking CRSF on USART1,
+//! published as `RcInput` on the bus and streamed on the link at up to 50 Hz.
+//! No channels for 100 ms publishes `valid = false`.
 
 #![no_std]
 #![no_main]
@@ -44,12 +48,13 @@ mod imu;
 mod mag;
 mod memory;
 mod motors;
+mod rc;
 mod timing;
 
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::select::{select6, Either6};
+use embassy_futures::select::{select, select6, Either, Either6};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
@@ -94,6 +99,7 @@ async fn main(spawner: Spawner) {
 
     spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
     spawner.spawn(unwrap!(gps::pps_task(board.gps.pps)));
+    spawner.spawn(unwrap!(rc::rc_task(board.rc)));
 
     // I2C1 is shared by the compass and the BMP388. Each device gets an
     // I2cDevice on the one mutex.
@@ -176,8 +182,12 @@ async fn loop_log() {
 }
 
 /// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample`, `BaroSample` and
-/// `LoopStatus` from the bus and a `LinkStatus` once a second, framed by `fc-frame` and sent over the
-/// ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
+/// `LoopStatus` from the bus, `RcInput` at up to 50 Hz, and a `LinkStatus` once a second, framed by
+/// `fc-frame` and sent over the ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
+///
+/// `RcInput` is decimated because the link is already ~66 % full with the IMU
+/// alone (FW-2 WP5) and its 83-byte frame at ELRS's 150-500 Hz wouldn't fit.
+/// A change of `valid` or `failsafe` is always sent at once.
 ///
 /// One frame is in flight at a time. If the UART is still busy when the next
 /// IMU sample arrives, the bus keeps only the newest and the skipped ones are
@@ -191,20 +201,37 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut mag = unwrap!(BUS.mag.subscribe());
     let mut baro = unwrap!(BUS.baro.subscribe());
     let mut loop_status = unwrap!(BUS.loop_status.subscribe());
+    let mut rc = unwrap!(BUS.rc.subscribe());
+    let mut rc_sent: Option<(Instant, bool, bool)> = None;
     let mut status_tick = Ticker::every(Duration::from_secs(1));
     let mut status = LinkStatus::default();
 
     loop {
-        match select6(
+        let six = select6(
             imu.next(),
             gps.next(),
             mag.next(),
             baro.next(),
             loop_status.next(),
             status_tick.next(),
-        )
-        .await
-        {
+        );
+        let six = match select(six, rc.next()).await {
+            Either::First(six) => six,
+            Either::Second(update) => {
+                let m = update.msg;
+                let due = rc_sent.is_none_or(|(t, valid, failsafe)| {
+                    Instant::now() - t >= RC_LINK_PERIOD
+                        || valid != m.valid
+                        || failsafe != m.failsafe
+                });
+                if due {
+                    rc_sent = Some((Instant::now(), m.valid, m.failsafe));
+                    send(&mut tx, buf, &m, &mut status).await;
+                }
+                continue;
+            }
+        };
+        match six {
             Either6::First(update) => {
                 status.imu_missed = status.imu_missed.wrapping_add(update.missed);
                 send(&mut tx, buf, &update.msg, &mut status).await;
@@ -223,6 +250,9 @@ async fn link(mut tx: UartTx<'static, Async>) {
         }
     }
 }
+
+/// Shortest time between `RcInput` frames on the link (50 Hz).
+const RC_LINK_PERIOD: Duration = Duration::from_millis(20);
 
 /// Encode and send one frame, counting the outcome in `status`.
 async fn send<M: Message>(
