@@ -15,6 +15,9 @@
 //! - samples the loop never saw (it was busy when the next one came);
 //! - IMU timeouts: no sample for [`IMU_TIMEOUT`]. The loop then commands the
 //!   motors off by itself, so a dead IMU can't leave the last command running.
+//!   Timeouts before the first sample aren't counted: the ICM-42688's init
+//!   takes ~47 ms (reset and start-up waits), which would otherwise show as
+//!   ~9 timeouts on every boot.
 //!
 //! Watchdog: the IWDG resets the board if it isn't fed for
 //! [`WATCHDOG_TIMEOUT_US`]. Only this task feeds it, and only while the
@@ -78,10 +81,12 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     mon.status(Instant::now().as_micros()); // starts the first window
     let mut next_status = Instant::now() + Duration::from_secs(1);
     wdg.unleash();
+    let mut imu_seen = false;
 
     loop {
         match with_timeout(IMU_TIMEOUT, imu.next()).await {
             Ok(update) => {
+                imu_seen = true;
                 let wake = timing::now();
                 let (_, edge) = timing::imu_edge();
                 let mut last = wake;
@@ -103,7 +108,9 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
             Err(_) => {
                 BUS.actuator
                     .publish(core.imu_timeout(Instant::now().as_micros()));
-                mon.imu_timeout();
+                if imu_seen {
+                    mon.imu_timeout();
+                }
             }
         }
 
