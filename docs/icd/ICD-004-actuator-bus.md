@@ -21,6 +21,8 @@ In Simulink the bus is `ActuatorCommand` in `models/common/define_buses.m`, with
 Exactly (`fsw_allocation`, `models/fsw/alloc_step.m`, 2026-10-30): the driver maps `motor` u to an ESC output u_esc = `idle` + (1 − `idle`)·u while armed (the table below), and the motor's thrust is thrust_norm = (1 − e)·u_esc + e·u_esc² of full thrust, with e = `prop.thrust_expo`. Allocation picks thrust_norm per motor within [`tn_min`, 1], where `tn_min` is the thrust at u = 0 (idle), and sends u = (x − `idle`)/(1 − `idle`) with x the root of (1 − e)·x + e·x² = thrust_norm. `plant_propulsion` implements the same driver map and curve (its own `plant_thrust_curve`), and the two agree to 1.2e-7 when e matches (`fsw_allocation` test 5).
 
 ## ActuatorFeedback (optional, 1 kHz, from bidirectional DShot / ESC telemetry)
+Message ID 0x31 (`fc_msgs::ActuatorFeedback`, `ICD_004_MAJOR` 0). Defined in FW-2 WP2; nothing publishes it until bidirectional DShot (WP2 stretch, or M7/M9).
+
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
 | `t_us` | u64 | µs | |
@@ -35,10 +37,14 @@ Used by RPM notch filtering and by autotune to identify the motor time constant 
 | PWM | `pwm_min_us` (ICD-005), plus `idle` | `pwm_max_us` |
 | DShot | 48 + idle offset | 2047 |
 
+DShot exactly (`fc_drivers::dshot::throttle`): value = round(48 + u_esc·1999) with u_esc = `idle` + (1 − `idle`)·u, so with `prop.idle` = 0.05, u = 0 sends 148 and u = 1 sends 2047. `armed` false sends 0 (motor stop). u is clamped to 0..1 and NaN counts as 0. `esc.motor_map` picks the physical output for each motor; outputs beyond `num_motors` send 0.
+
+Target (FW-2 WP2, `boards/nucleo-h723zg/src/motors.rs`): DShot600 on TIM1 CH1-CH4, one TIM1_UP DMA burst per bit for all four outputs, sent from the IMU executor right after each control step. The driver also sends 0 when no new command arrives within 1.5 ms (one control period plus margin).
+
 ## Requirements
 - Command-to-ESC latency < 100 µs after allocation completes.
 - On any flight-core fault or watchdog timeout, the driver outputs disarmed values within 1 control period.
 
 ## Open items
-- [ ] ESC protocol choice (DShot300/600, bidirectional or not).
+- [x] ESC protocol choice: DShot600 to AM32 (FW-2 WP2). Bidirectional DShot is a later stretch.
 - [ ] Servo outputs (for future tilt-rotor/fixed-wing) as a separate `ServoCommand` or more slots here.

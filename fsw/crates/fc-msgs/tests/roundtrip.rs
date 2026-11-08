@@ -2,8 +2,8 @@
 //! `POSTCARD_MAX_SIZE`, and has a unique ID in the right range.
 
 use fc_msgs::{
-    id, ActuatorCommand, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, LinkStatus,
-    LoopStatus, MagSample, MaxSize, Message, RcInput,
+    id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample,
+    LinkStatus, LoopStatus, MagSample, MaxSize, Message, RcInput,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -148,6 +148,18 @@ fn actuator_command_roundtrip() {
 }
 
 #[test]
+fn actuator_feedback_roundtrip() {
+    roundtrip(&ActuatorFeedback {
+        t_us: 4_000_456,
+        rpm: [12_345.5, 0.0, 30_000.0, 8_000.25, 0.0, 0.0, 0.0, 0.0],
+        valid: [true, false, true, true, false, false, false, false],
+    });
+    let none = ActuatorFeedback::default();
+    assert_eq!(none.valid, [false; 8]);
+    roundtrip(&none);
+}
+
+#[test]
 fn loop_status_roundtrip() {
     roundtrip(&LoopStatus {
         t_us: 5_000_000,
@@ -222,6 +234,8 @@ fn ids_unique_and_in_their_ranges() {
     assert!(id::POWER.contains(&BatteryStatus::ID));
     assert!(id::LINK.contains(&LinkStatus::ID));
     assert!(id::ACTUATORS.contains(&ActuatorCommand::ID));
+    assert!(id::ACTUATORS.contains(&ActuatorFeedback::ID));
+    assert_ne!(ActuatorCommand::ID, ActuatorFeedback::ID);
     assert!(id::SYSTEM.contains(&LoopStatus::ID));
     assert_eq!(ImuSample::NAME, "ImuSample");
 }

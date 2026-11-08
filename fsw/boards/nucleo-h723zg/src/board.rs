@@ -17,24 +17,30 @@
 //! | Engineering link TX | USART3 | PD8 | ST-LINK VCP | DMA1 S4 TX |
 //! | LEDs LD1 / LD2 / LD3 | GPIO out | PB0 / PE1 / PB14 | on board | |
 //! | Watchdog | IWDG1 (LSI 32 kHz) | | | |
+//! | Motors 1-4 (DShot600 to the 4-in-1 ESC) | TIM1 CH1-CH4 | PE9 / PE11 / PE13 / PE14 | D6 / D5 / D3 / D38 | DMA2 S0 (TIM1_UP burst) |
 //!
-//! Reserved for later (handed out unconfigured in [`Spare`]): TIM1 CH1-4 on
-//! PE9/PE11/PE13/PE14 and TIM8 CH1-4 on PC6-PC9 (motors), USART1 PB6/PB7 (RC),
+//! Reserved for later (handed out unconfigured in [`Spare`]): TIM8 CH1-4 on
+//! PC6-PC9 (motors 5-8), USART1 PB6/PB7 (RC),
 //! UART4 PD1/PD0 (ground station), UART7 PE8/PE7 (VTX OSD), UART5 PC12/PD2
 //! (ESC telemetry), ADC1 PA3/PC0 (battery), USB_OTG_HS PA11/PA12, SPI4
-//! PE2/PE5/PE6 (spare bus), and DMA1 S7 plus all of DMA2.
+//! PE2/PE5/PE6 (spare bus), and DMA1 S7 plus DMA2 S1-S7.
+//!
+//! The DShot loopback self-test (`examples/dshot_loopback.rs`) captures on
+//! TIM2 CH1, PA0 (D32), with DMA2 S1; the main firmware leaves both alone.
 //!
 //! Do not use: PA1, PA2, PA7, PC1, PC4, PC5, PG11, PG13, PB13 (Ethernet RMII),
 //! PC13 (user button), PA9/PA10 (USB VBUS/ID), PB3 (SWO), PH0/PH1 (HSE).
 
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_stm32::exti::{self, ExtiInput};
-use embassy_stm32::gpio::{Level, Output, Pull, Speed};
+use embassy_stm32::gpio::{Level, Output, OutputType, Pull, Speed};
 use embassy_stm32::i2c::{self, I2c};
 use embassy_stm32::interrupt::{self, InterruptExt, Priority};
 use embassy_stm32::mode::Async;
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
+use embassy_stm32::timer::low_level::CountingMode;
+use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
 use embassy_stm32::usart::{self, Uart, UartTx};
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals};
@@ -59,11 +65,11 @@ pub const LINK_BAUD: u32 = 921_600;
 ///
 /// | Priority | Vector | Use |
 /// |---|---|---|
-/// | P0 | | Free, kept for FW-2 motor output |
+/// | P0 | | Free |
 /// | P1 | EXTI15_10 | IMU INT1 timestamp (PD15); GPS PPS (PE10) shares the vector |
-/// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority` |
+/// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority`. DMA2 S0 is the DShot burst (FW-2 WP2); TIM1 itself raises no interrupt |
 /// | P3 | TIM8_BRK_TIM12 | embassy time driver (TIM12; TIM8's break IRQ shares the vector, unused) |
-/// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task and the control loop (FW-2 WP1). CEC is otherwise unused |
+/// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task, control loop (FW-2 WP1) and motor output (WP2). CEC is otherwise unused |
 /// | P7 | USART2, I2C1_EV, I2C1_ER | GPS, compass, baro: low rate, must not jitter the IMU path |
 /// | thread | | GPS, mag, baro, telemetry, housekeeping tasks |
 pub mod prio {
@@ -123,6 +129,7 @@ bind_interrupts!(pub struct Irqs {
     DMA1_STREAM4 => dma::InterruptHandler<peripherals::DMA1_CH4>;
     DMA1_STREAM5 => dma::InterruptHandler<peripherals::DMA1_CH5>;
     DMA1_STREAM6 => dma::InterruptHandler<peripherals::DMA1_CH6>;
+    DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
 });
 
 /// 520 MHz from the 8 MHz clock the on-board ST-LINK feeds into HSE (bypass mode).
@@ -183,17 +190,17 @@ pub struct GpsPort {
     pub pps: ExtiInput<'static, Async>,
 }
 
+/// The four ESC outputs: TIM1 as a 600 kHz PWM (one period per DShot bit)
+/// on CH1-CH4, and the DMA stream that feeds it. `motors.rs` drives it.
+pub struct MotorPort {
+    pub pwm: SimplePwm<'static, peripherals::TIM1>,
+    pub dma: Peri<'static, peripherals::DMA2_CH0>,
+}
+
 /// Peripherals and pins reserved for later milestones, not yet configured.
 #[allow(dead_code)] // drivers pick these up in FW-2 and later
 #[allow(clippy::type_complexity)] // one tuple per future function, read once
 pub struct Spare {
-    pub motors_a: (
-        Peri<'static, peripherals::TIM1>,
-        Peri<'static, peripherals::PE9>,
-        Peri<'static, peripherals::PE11>,
-        Peri<'static, peripherals::PE13>,
-        Peri<'static, peripherals::PE14>,
-    ),
     pub motors_b: (
         Peri<'static, peripherals::TIM8>,
         Peri<'static, peripherals::PC6>,
@@ -239,7 +246,6 @@ pub struct Spare {
     ),
     pub dma1_ch7: Peri<'static, peripherals::DMA1_CH7>,
     pub dma2: (
-        Peri<'static, peripherals::DMA2_CH0>,
         Peri<'static, peripherals::DMA2_CH1>,
         Peri<'static, peripherals::DMA2_CH2>,
         Peri<'static, peripherals::DMA2_CH3>,
@@ -262,6 +268,7 @@ pub struct Board {
     /// Independent watchdog, configured but not started; the control task
     /// starts and feeds it (`control.rs`).
     pub watchdog: IndependentWatchdog<'static, peripherals::IWDG1>,
+    pub motors: MotorPort,
     pub spare: Spare,
 }
 
@@ -319,8 +326,22 @@ impl Board {
 
         let watchdog = IndependentWatchdog::new(p.IWDG1, crate::control::WATCHDOG_TIMEOUT_US);
 
+        // Push-pull, starting low; the motor task enables the channels at
+        // compare 0, so the lines stay low until the first frame.
+        let motors = MotorPort {
+            pwm: SimplePwm::new(
+                p.TIM1,
+                Some(PwmPin::new(p.PE9, OutputType::PushPull)),
+                Some(PwmPin::new(p.PE11, OutputType::PushPull)),
+                Some(PwmPin::new(p.PE13, OutputType::PushPull)),
+                Some(PwmPin::new(p.PE14, OutputType::PushPull)),
+                Hertz(crate::motors::SPEED.bit_rate_hz()),
+                CountingMode::EdgeAlignedUp,
+            ),
+            dma: p.DMA2_CH0,
+        };
+
         let spare = Spare {
-            motors_a: (p.TIM1, p.PE9, p.PE11, p.PE13, p.PE14),
             motors_b: (p.TIM8, p.PC6, p.PC7, p.PC8, p.PC9),
             rc: (p.USART1, p.PB6, p.PB7),
             gcs_radio: (p.UART4, p.PD1, p.PD0),
@@ -331,8 +352,7 @@ impl Board {
             spi4: (p.SPI4, p.PE2, p.PE5, p.PE6),
             dma1_ch7: p.DMA1_CH7,
             dma2: (
-                p.DMA2_CH0, p.DMA2_CH1, p.DMA2_CH2, p.DMA2_CH3, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6,
-                p.DMA2_CH7,
+                p.DMA2_CH1, p.DMA2_CH2, p.DMA2_CH3, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7,
             ),
         };
 
@@ -343,6 +363,7 @@ impl Board {
             i2c1,
             link_tx,
             watchdog,
+            motors,
             spare,
         }
     }

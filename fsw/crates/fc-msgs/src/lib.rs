@@ -22,7 +22,7 @@ pub mod link;
 pub mod sensors;
 pub mod system;
 
-pub use actuators::ActuatorCommand;
+pub use actuators::{ActuatorCommand, ActuatorFeedback};
 pub use link::LinkStatus;
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
@@ -80,6 +80,7 @@ impl_message! {
     RcInput => id::RC_INPUT, ICD_001_MAJOR;
     BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
     ActuatorCommand => id::ACTUATOR_COMMAND, ICD_004_MAJOR;
+    ActuatorFeedback => id::ACTUATOR_FEEDBACK, ICD_004_MAJOR;
     LoopStatus => id::LOOP_STATUS, ICD_007_MAJOR;
     LinkStatus => id::LINK_STATUS, ICD_007_MAJOR;
 }

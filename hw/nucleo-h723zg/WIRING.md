@@ -72,6 +72,20 @@ I2C1 needs pull-ups to 3.3 V, and the Nucleo has none on PB8/PB9.
 | WS-M181 | 5 V | 3.3 V UART + I2C | Confirm the I2C idle level as above |
 | STM32H723 pins used | | 3.3 V | Treat all of them as 3.3 V only. PB8/PB9 are 5 V-tolerant, but PA5 (SCK) is not, so never put a 5 V signal on the SPI lines |
 
+## FW-2: ESC outputs and the DShot loopback (Zio CN10)
+| Signal | Nucleo label | CN10 pin | MCU pin | Function |
+|---|---|---|---|---|
+| ESC1 (motor 1) | D6 | 4 | PE9 | TIM1_CH1, DShot600 |
+| ESC2 (motor 2) | D5 | 6 | PE11 | TIM1_CH2 |
+| ESC3 (motor 3) | D3 | 10 | PE13 | TIM1_CH3 |
+| ESC4 (motor 4) | D38 | 28 | PE14 | TIM1_CH4 |
+| ESC GND | GND | | | **Must** be tied to a Nucleo GND |
+| Loopback capture | D32 | 29 | PA0 | TIM2_CH1, only for `examples/dshot_loopback.rs` |
+
+- **Never** wire the ESC's BAT pad to the Nucleo. Props off for all of FW-2.
+- **Loopback self-test:** unplug the ESC signal wires, put one jumper from the motor pin under test to PA0, and run `cargo run --release --example dshot_loopback`. It sends real throttle values, which is why the ESC must be off the pins.
+- The main firmware sends DShot 0 (motor stop) on all four pins at ~1 kHz while disarmed, which is what an ESC needs to see before it arms.
+
 ## Don't wire to these
 | Pins | Used by |
 |---|---|

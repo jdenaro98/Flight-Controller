@@ -28,6 +28,10 @@
 //! `ImuSample` on the IMU executor, publishing an `ActuatorCommand` (always
 //! disarmed until WP4) and a 1 Hz `LoopStatus`; it also feeds the IWDG
 //! watchdog while the thread-mode `heartbeat` task keeps running.
+//!
+//! Motor output (FW-2 WP2, `motors.rs`): DShot600 on TIM1 CH1-4, sent by the
+//! IMU executor right after each control step. Disarmed commands, a stale
+//! command or a reset all mean motor stop.
 
 #![no_std]
 #![no_main]
@@ -39,6 +43,7 @@ mod gps;
 mod imu;
 mod mag;
 mod memory;
+mod motors;
 mod timing;
 
 use board::{Board, Leds};
@@ -84,6 +89,7 @@ async fn main(spawner: Spawner) {
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
     imu_spawner.spawn(unwrap!(imu::imu_task(board.imu)));
     imu_spawner.spawn(unwrap!(control::control_task(board.watchdog)));
+    imu_spawner.spawn(unwrap!(motors::motor_task(board.motors)));
     spawner.spawn(unwrap!(control::heartbeat()));
 
     spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
@@ -96,6 +102,8 @@ async fn main(spawner: Spawner) {
     ));
     spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
     spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
+    spawner.spawn(unwrap!(imu::imu_log()));
+    spawner.spawn(unwrap!(motors::motor_log()));
     spawner.spawn(unwrap!(imu_monitor()));
     spawner.spawn(unwrap!(loop_log()));
     spawner.spawn(unwrap!(cpu_load()));
