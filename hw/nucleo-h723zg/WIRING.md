@@ -86,6 +86,18 @@ I2C1 needs pull-ups to 3.3 V, and the Nucleo has none on PB8/PB9.
 - **Loopback self-test:** unplug the ESC signal wires, put one jumper from the motor pin under test to PA0, and run `cargo run --release --example dshot_loopback`. It sends real throttle values, which is why the ESC must be off the pins.
 - The main firmware sends DShot 0 (motor stop) on all four pins at ~1 kHz while disarmed, which is what an ESC needs to see before it arms.
 
+## FW-2: RC receiver, RadioMaster ELRS (CRSF, Zio CN10)
+| Receiver pad | Nucleo label | CN10 pin | MCU pin | Function |
+|---|---|---|---|---|
+| 5V | 5V | (CN8-9) | | Check the receiver's label; ELRS receivers take 5 V |
+| GND | GND | (CN8-11) | | Must share the Nucleo GND |
+| TX | D0 | 16 | PB7 | USART1_RX (receiver TX → MCU RX), 420000 baud |
+| RX | D1 | 14 | PB6 | USART1_TX (MCU TX → receiver RX), unused until CRSF telemetry |
+
+- **TX/RX cross over**, as with the GPS. If `rc:` logs "nothing from the receiver", swap these two first.
+- The receiver's UART is 3.3 V logic, so no level shifting is needed.
+- Bench-verified 2026-11-12: ELRS 250 Hz (~243 channel frames/s), LQ 100 %, no UART errors. Arm is AUX1 (channel 5); the rest of the channel assignment is `RC_MAP` in `board.rs`.
+
 ## Don't wire to these
 | Pins | Used by |
 |---|---|

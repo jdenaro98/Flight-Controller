@@ -32,7 +32,7 @@ Worst-case frame sizes on the wire (delimiter included), from `fc_frame::frame_l
 |---|---|---|
 | `ImuSample` | 61 (typically 53) | 61 kB/s at 1 kHz: **66 %** of 921600 baud |
 | `GpsFix` | 63 | 0.6 kB/s at 10 Hz |
-| `RcInput` | 83 | largest frame (`fc_frame::MAX_WIRE_LEN`) |
+| `RcInput` | 83 | largest frame (`fc_frame::MAX_WIRE_LEN`); 4.2 kB/s at the 50 Hz link rate |
 | `LinkStatus` | 31 | 1 Hz |
 
 The IMU stream alone takes two thirds of the link. Before adding mag, baro and GPS at full rate, check the total; if it passes ~80 %, raise the baud rate (the ST-LINK V3 VCP goes higher; both ends must change together) or move to USB CDC (M6 plan).
@@ -53,6 +53,7 @@ wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
 | `MagSample` | 0x02 | every sample on the bus (100 Hz) | ICD-001. From FW-1 WP6 |
 | `BaroSample` | 0x03 | every sample on the bus (50 Hz) | ICD-001. From FW-1 WP6b |
 | `LoopStatus` | 0x60 | 1 Hz | Control-loop health, below. From FW-2 WP1 |
+| `RcInput` | 0x05 | at most 50 Hz (newest after ≥ 20 ms), plus at once whenever `valid` or `failsafe` changes | ICD-001. From FW-2 WP3; the bus carries every frame (ELRS 50-500 Hz), the link is decimated to fit. `fc-link` writes `rc.csv` |
 | Other ICD-001 messages | | as their drivers publish them | |
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed`.

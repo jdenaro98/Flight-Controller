@@ -1,4 +1,4 @@
-//! Sensor and actuator drivers (ICM-42688, u-blox GPS, QMC5883L, BMP388, DShot, ...) written against the
+//! Sensor and actuator drivers (ICM-42688, u-blox GPS, QMC5883L, BMP388, DShot, CRSF, ...) written against the
 //! embedded-hal traits, so they work on any chip that provides those traits.
 //!
 //! Each driver splits into the bus part (async, talks to the chip) and pure
@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod bmp388;
+pub mod crsf;
 pub mod dshot;
 pub mod gyro_bias;
 pub mod icm42688;
