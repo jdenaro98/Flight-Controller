@@ -18,8 +18,8 @@
 
 use crc::{Crc, CRC_16_IBM_3740};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
-    MagSample, MaxSize, Message, RcInput,
+    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkHeartbeat,
+    LinkStatus, LoopStatus, MagSample, MaxSize, Message, MotorTest, PropsOffAck, RcInput,
 };
 
 const CRC16: Crc<u16> = Crc::<u16>::new(&CRC_16_IBM_3740);
@@ -65,11 +65,27 @@ pub const MAX_PAYLOAD: usize = max(
             LinkStatus::POSTCARD_MAX_SIZE,
             max(
                 ActuatorCommand::POSTCARD_MAX_SIZE,
-                LoopStatus::POSTCARD_MAX_SIZE,
+                max(
+                    LoopStatus::POSTCARD_MAX_SIZE,
+                    BenchStatus::POSTCARD_MAX_SIZE,
+                ),
             ),
         ),
     ),
 );
+
+/// Largest PC → board (uplink) payload. The board's uplink deframer only
+/// needs [`UPLINK_WIRE_LEN`] bytes. `MotorTestStop` has no payload.
+pub const UPLINK_MAX_PAYLOAD: usize = max(
+    MotorTest::POSTCARD_MAX_SIZE,
+    max(
+        PropsOffAck::POSTCARD_MAX_SIZE,
+        LinkHeartbeat::POSTCARD_MAX_SIZE,
+    ),
+);
+
+/// Largest uplink frame on the wire, delimiter included.
+pub const UPLINK_WIRE_LEN: usize = wire_len(UPLINK_MAX_PAYLOAD);
 
 /// Largest frame on the wire, delimiter included. A [`Deframer`] needs
 /// `MAX_WIRE_LEN - 1` bytes of buffer.

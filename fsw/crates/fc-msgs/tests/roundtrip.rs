@@ -2,8 +2,9 @@
 //! `POSTCARD_MAX_SIZE`, and has a unique ID in the right range.
 
 use fc_msgs::{
-    id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, FixType, GpsFix, ImuSample,
-    LinkStatus, LoopStatus, MagSample, MaxSize, Message, RcInput,
+    id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, BenchEvent, BenchState,
+    BenchStatus, FixType, GpsFix, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
+    MaxSize, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -178,6 +179,61 @@ fn loop_status_roundtrip() {
 }
 
 #[test]
+fn uplink_roundtrip() {
+    roundtrip(&MotorTest {
+        motor: 3,
+        value: 0.12,
+        duration_ms: 2_500,
+    });
+    assert_eq!(roundtrip(&MotorTestStop {}), 0, "no payload");
+    roundtrip(&PropsOffAck::new());
+    roundtrip(&LinkHeartbeat { pc_ms: u32::MAX });
+}
+
+#[test]
+fn props_off_ack_needs_the_magic() {
+    assert!(PropsOffAck::new().is_valid());
+    assert!(!PropsOffAck::default().is_valid());
+    assert!(!PropsOffAck { magic: 1 }.is_valid());
+}
+
+#[test]
+fn bench_status_roundtrip_and_codes() {
+    let s = BenchStatus {
+        t_us: 9_000_000,
+        state: BenchState::MotorTest.into(),
+        props_off_ack: true,
+        rc_ok: true,
+        arm_switch: true,
+        throttle: 0.02,
+        passthrough: 0.0,
+        test_motor: 2,
+        test_value: 0.1,
+        test_left_ms: 1_200,
+        last_event: BenchEvent::TestStarted.into(),
+        events: 7,
+    };
+    roundtrip(&s);
+    assert_eq!(s.state(), Some(BenchState::MotorTest));
+    assert_eq!(s.event(), Some(BenchEvent::TestStarted));
+    for &e in BenchEvent::ALL {
+        assert_eq!(BenchEvent::try_from(u8::from(e)), Ok(e));
+    }
+    for st in [
+        BenchState::Disarmed,
+        BenchState::Passthrough,
+        BenchState::MotorTest,
+    ] {
+        assert_eq!(BenchState::try_from(u8::from(st)), Ok(st));
+    }
+    assert_eq!(BenchEvent::try_from(255), Err(255));
+    assert_eq!(BenchState::try_from(3), Err(3));
+    // Default is disarmed with no event.
+    assert_eq!(BenchStatus::default().state(), Some(BenchState::Disarmed));
+    assert_eq!(BenchStatus::default().event(), Some(BenchEvent::None));
+}
+
+#[test]
 fn truncated_frame_is_an_error_not_a_panic() {
     let bytes = postcard::to_allocvec(&imu()).unwrap();
     for len in 0..bytes.len() {
@@ -237,6 +293,19 @@ fn ids_unique_and_in_their_ranges() {
     assert!(id::ACTUATORS.contains(&ActuatorFeedback::ID));
     assert_ne!(ActuatorCommand::ID, ActuatorFeedback::ID);
     assert!(id::SYSTEM.contains(&LoopStatus::ID));
+    assert!(id::SYSTEM.contains(&BenchStatus::ID));
+    assert_ne!(LoopStatus::ID, BenchStatus::ID);
+    let link = [
+        LinkStatus::ID,
+        MotorTest::ID,
+        MotorTestStop::ID,
+        PropsOffAck::ID,
+        LinkHeartbeat::ID,
+    ];
+    for (i, a) in link.iter().enumerate() {
+        assert!(id::LINK.contains(a));
+        assert!(!link[i + 1..].contains(a), "link ID {a:#x} used twice");
+    }
     assert_eq!(ImuSample::NAME, "ImuSample");
 }
 

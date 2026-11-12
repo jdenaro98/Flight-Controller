@@ -56,18 +56,22 @@ impl LoopMonitor {
     /// - `missed`: samples published since the previous step that the loop
     ///   never saw (the topic subscriber's `Update::missed`).
     /// - `dt_measured`: false if the step used the nominal `dt`.
+    ///
+    /// Returns true if the step overran the budget (the bench arming gate,
+    /// FW-2 WP4, disarms on a streak of them).
     pub fn step(
         &mut self,
         step_cycles: u32,
         latency_cycles: Option<u32>,
         missed: u32,
         dt_measured: bool,
-    ) {
+    ) -> bool {
         self.steps = self.steps.wrapping_add(1);
         self.window_steps += 1;
         self.missed = self.missed.wrapping_add(missed);
         self.dt_rejects = self.dt_rejects.wrapping_add(u32::from(!dt_measured));
-        if step_cycles > self.budget_cycles {
+        let overrun = step_cycles > self.budget_cycles;
+        if overrun {
             self.overruns = self.overruns.wrapping_add(1);
         }
         self.run_step_max = self.run_step_max.max(step_cycles);
@@ -75,6 +79,7 @@ impl LoopMonitor {
         if let Some(l) = latency_cycles {
             self.latency.add(l);
         }
+        overrun
     }
 
     /// Time spent in stage `index` on this step, cycles.

@@ -7,12 +7,21 @@
 //! fc-link --duration 600 --raw     # 10 minutes, also keep the raw bytes
 //! fc-link --replay logs/run-1/raw.bin --out logs/replayed
 //! fc-link --list
+//! fc-link --props-off              # also let the board arm (RC throttle passthrough)
+//! fc-link motor-test               # motors 1-4 in turn, 8 % for 2 s each
+//! fc-link motor-test -m 3 -v 0.1   # motor 3 only, 10 %
 //! ```
+//!
+//! Bench arming (FW-2 WP4): with `--props-off` or `motor-test` the tool also
+//! talks back to the board (ICD-007 uplink): it confirms the props are off,
+//! sends a heartbeat every 100 ms, and runs motor tests. The board arms only
+//! on the RC arm switch, and stops a motor test if this tool stops.
 
+mod bench;
 mod csv;
 mod record;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use record::{DirSink, Recorder, Stats};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -53,6 +62,32 @@ struct Args {
     /// List serial ports and exit.
     #[arg(long)]
     list: bool,
+    /// Confirm the props are OFF, so the board may arm on the RC switch
+    /// (FW-2 WP4 bench arming: throttle passthrough, capped at 20 %).
+    #[arg(long, conflicts_with = "replay")]
+    props_off: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Spin motors one at a time, PROPS OFF. Arm with the RC switch (throttle
+    /// low) when asked. The board caps a test at 15 % and 3 s.
+    MotorTest {
+        /// ICD-005 motor number: 1 FR, 2 RL, 3 FL, 4 RR. Default: 1, 2, 3, 4 in turn.
+        #[arg(long, short, value_parser = clap::value_parser!(u8).range(1..=4))]
+        motor: Option<u8>,
+        /// Motor command, 0..0.15 (before the ESC idle offset).
+        #[arg(long, short, default_value_t = 0.08)]
+        value: f32,
+        /// Seconds per motor, at most 3.
+        #[arg(long, short, default_value_t = 2.0)]
+        seconds: f32,
+        /// Seconds between motors.
+        #[arg(long, default_value_t = 1.0)]
+        pause: f32,
+    },
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -70,6 +105,40 @@ fn main() -> Result<()> {
             .as_secs();
         PathBuf::from(format!("logs/run-{now}"))
     });
+    let plan = match &args.cmd {
+        Some(Cmd::MotorTest {
+            motor,
+            value,
+            seconds,
+            pause,
+        }) => {
+            if !(0.0..=0.15).contains(value) {
+                return Err("--value must be 0..0.15".into());
+            }
+            if !(0.1..=3.0).contains(seconds) {
+                return Err("--seconds must be 0.1..3".into());
+            }
+            Some(bench::TestPlan {
+                motors: motor.map_or_else(|| vec![1, 2, 3, 4], |m| vec![m]),
+                value: *value,
+                duration: Duration::from_secs_f32(*seconds),
+                pause: Duration::from_secs_f32(pause.max(0.0)),
+            })
+        }
+        None => None,
+    };
+    if args.replay.is_some() && plan.is_some() {
+        return Err("motor-test needs a board, not --replay".into());
+    }
+    let mut uplink = if plan.is_some() || args.props_off {
+        if !args.props_off && !confirm_props_off()? {
+            return Err("not confirmed; nothing sent".into());
+        }
+        Some(bench::Uplink::new(plan))
+    } else {
+        None
+    };
+
     let mut rec = Recorder::new(DirSink::new(out.clone())?, args.imu_hz);
 
     if let Some(path) = &args.replay {
@@ -146,6 +215,22 @@ fn main() -> Result<()> {
                 break;
             }
         }
+        if let Some(u) = uplink.as_mut() {
+            let t = u.tick(start.elapsed(), rec.last_bench.as_ref());
+            for w in &t.send {
+                if let Err(e) = port.write_all(w) {
+                    eprintln!("\nfc-link: write failed: {e}");
+                }
+            }
+            for line in &t.say {
+                println!("{:6.1} s  {line}", start.elapsed().as_secs_f64());
+            }
+            if t.finished {
+                // Give the last frames a moment, then stop recording.
+                let _ = port.flush();
+                break;
+            }
+        }
         if Instant::now() >= next_print {
             let window = rec.take_window();
             if !args.quiet {
@@ -153,6 +238,11 @@ fn main() -> Result<()> {
             }
             next_print += Duration::from_secs(1);
         }
+    }
+    if uplink.is_some() {
+        // Ctrl-C or the end of a run: stop any motor test before going.
+        let _ = port.write_all(&bench::stop());
+        let _ = port.flush();
     }
 
     rec.flush()?;
@@ -227,6 +317,9 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
             l.imu_timeouts
         );
     }
+    if let Some(b) = &rec.last_bench {
+        line += &format!("  {}", bench::summary(b));
+    }
     if w.icd_mismatches > 0 {
         line += "  ICD VERSION MISMATCH: rebuild fc-link from the firmware's commit";
     }
@@ -253,6 +346,15 @@ fn summary(rec: &Recorder<DirSink>, elapsed: Option<Duration>, out: &std::path::
         t.unknown_ids
     );
     eprintln!("CSV files in {}", out.display());
+}
+
+/// Ask on the terminal. Only an exact "props off" counts.
+fn confirm_props_off() -> Result<bool> {
+    eprint!("Motors may spin. Are ALL PROPS OFF? Type 'props off' to continue: ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().eq_ignore_ascii_case("props off"))
 }
 
 fn list_ports() -> Result<()> {

@@ -42,3 +42,145 @@ pub struct LoopStatus {
     /// (`fc_core::control_loop::Stage::ALL`).
     pub stage_max_us: [f32; 6],
 }
+
+/// Bench arming gate (FW-2 WP4, `fc_core::bench`), 10 Hz and at once on
+/// every event. Lets `fc-link` show why the board did or didn't arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BenchStatus {
+    pub t_us: TimeUs,
+    /// [`BenchState`] as u8.
+    pub state: u8,
+    /// A `PropsOffAck` has been received since boot.
+    pub props_off_ack: bool,
+    /// RC is usable: `valid`, not in failsafe, and fresh.
+    pub rc_ok: bool,
+    /// The arm switch is in its arm position.
+    pub arm_switch: bool,
+    /// Throttle stick, 0..1 (0 while RC isn't usable).
+    pub throttle: f32,
+    /// Motor command sent to every motor in throttle passthrough, 0..1.
+    pub passthrough: f32,
+    /// Running motor test: ICD-005 motor number (1-based), 0 when none.
+    pub test_motor: u8,
+    /// Running motor test: command, 0..1.
+    pub test_value: f32,
+    /// Running motor test: time left, ms.
+    pub test_left_ms: u16,
+    /// Most recent [`BenchEvent`] as u8.
+    pub last_event: u8,
+    /// Events since boot, so the PC can tell a repeat of the same event.
+    pub events: u32,
+}
+
+impl BenchStatus {
+    pub fn state(&self) -> Option<BenchState> {
+        BenchState::try_from(self.state).ok()
+    }
+
+    pub fn event(&self) -> Option<BenchEvent> {
+        BenchEvent::try_from(self.last_event).ok()
+    }
+}
+
+/// What the bench gate is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum BenchState {
+    /// Every motor sends DShot 0.
+    Disarmed = 0,
+    /// Armed, RC throttle passthrough to all motors (capped).
+    Passthrough = 1,
+    /// Armed, one motor at the motor-test value, the others at idle.
+    MotorTest = 2,
+}
+
+impl From<BenchState> for u8 {
+    fn from(s: BenchState) -> u8 {
+        s as u8
+    }
+}
+
+impl TryFrom<u8> for BenchState {
+    type Error = u8;
+    fn try_from(v: u8) -> Result<Self, u8> {
+        Ok(match v {
+            0 => Self::Disarmed,
+            1 => Self::Passthrough,
+            2 => Self::MotorTest,
+            other => return Err(other),
+        })
+    }
+}
+
+macro_rules! bench_events {
+    ($($(#[$doc:meta])* $name:ident = $v:expr,)*) => {
+        /// Why the bench gate last changed (or refused to change).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        #[repr(u8)]
+        pub enum BenchEvent {
+            $($(#[$doc])* $name = $v,)*
+        }
+
+        impl BenchEvent {
+            /// Every event, in value order.
+            pub const ALL: &'static [BenchEvent] = &[$(BenchEvent::$name,)*];
+        }
+
+        impl TryFrom<u8> for BenchEvent {
+            type Error = u8;
+            fn try_from(v: u8) -> Result<Self, u8> {
+                match v {
+                    $($v => Ok(Self::$name),)*
+                    other => Err(other),
+                }
+            }
+        }
+    };
+}
+
+bench_events! {
+    /// Nothing has happened since boot.
+    None = 0,
+    /// Props-off acknowledgement received.
+    PropsOffAck = 1,
+    /// Armed by the arm switch.
+    Armed = 2,
+    /// Arm switch flipped with the throttle above the arming limit. (RC
+    /// unusable can't refuse an arm: the switch position is unknown then.)
+    ArmRefusedThrottle = 11,
+    /// Arm switch flipped before a props-off acknowledgement this boot.
+    ArmRefusedPropsOff = 12,
+    /// Arm switch flipped during a loop overrun streak.
+    ArmRefusedOverrun = 13,
+    /// Disarmed: arm switch moved off.
+    DisarmedSwitch = 20,
+    /// Disarmed: RC invalid, in failsafe, or stale.
+    DisarmedRcLost = 21,
+    /// Disarmed: a streak of control-loop overruns.
+    DisarmedOverrun = 22,
+    /// Disarmed: no uplink frame for the link timeout during a motor test.
+    DisarmedLinkTimeout = 23,
+    /// Disarmed: no IMU sample, the control loop timed out.
+    DisarmedImuTimeout = 24,
+    /// Motor test started.
+    TestStarted = 30,
+    /// Motor test ran its full duration.
+    TestDone = 31,
+    /// Motor test ended by `MotorTestStop`.
+    TestStopped = 32,
+    /// Motor test refused: the gate isn't armed.
+    TestRefusedDisarmed = 33,
+    /// Motor test refused: no such motor.
+    TestRefusedMotor = 34,
+    /// Motor test refused: throttle stick not low.
+    TestRefusedThrottle = 35,
+}
+
+impl From<BenchEvent> for u8 {
+    fn from(e: BenchEvent) -> u8 {
+        e as u8
+    }
+}

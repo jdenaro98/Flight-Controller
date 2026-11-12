@@ -1,9 +1,10 @@
 //! Host tests for the link frame: round trips, size bounds, corruption,
 //! resynchronisation and version checks.
 
-use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN};
+use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN, UPLINK_WIRE_LEN};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, GpsFix, ImuSample, LinkStatus, LoopStatus, Message, RcInput,
+    ActuatorCommand, BaroSample, BenchStatus, GpsFix, ImuSample, LinkHeartbeat, LinkStatus,
+    LoopStatus, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
 };
 
 fn imu(t_us: u64) -> ImuSample {
@@ -108,6 +109,44 @@ fn every_message_roundtrips_within_its_bound() {
         dt_rejects: u32::MAX,
         ..Default::default()
     });
+    check(BenchStatus {
+        t_us: u64::MAX,
+        state: 255,
+        events: u32::MAX,
+        last_event: 255,
+        test_left_ms: u16::MAX,
+        ..Default::default()
+    });
+}
+
+/// The uplink messages round-trip through a deframer sized for them only,
+/// the way the board receives them.
+#[test]
+fn uplink_frames_fit_the_board_deframer() {
+    fn check<M: Message + PartialEq + core::fmt::Debug>(msg: M) {
+        let w = wire(&msg);
+        assert!(
+            w.len() <= UPLINK_WIRE_LEN,
+            "{} over UPLINK_WIRE_LEN",
+            M::NAME
+        );
+        let mut d: Deframer<{ UPLINK_WIRE_LEN - 1 }> = Deframer::new();
+        let mut got = None;
+        for &b in &w {
+            if let Some(r) = d.push(b) {
+                got = Some(r.unwrap().parse::<M>().unwrap());
+            }
+        }
+        assert_eq!(got, Some(msg));
+    }
+    check(MotorTest {
+        motor: 255,
+        value: f32::MAX,
+        duration_ms: u16::MAX,
+    });
+    check(MotorTestStop {});
+    check(PropsOffAck::new());
+    check(LinkHeartbeat { pc_ms: u32::MAX });
 }
 
 /// The IMU stream must fit the UART with room to spare: 1 kHz worst-case

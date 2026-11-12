@@ -4,8 +4,8 @@
 use crate::csv::CsvRow;
 use fc_frame::{Deframer, Error, Frame};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
-    MagSample, Message, RcInput,
+    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkStatus,
+    LoopStatus, MagSample, Message, RcInput,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -51,6 +51,8 @@ pub struct Recorder<S: Sink> {
     pub last_mag: Option<MagSample>,
     pub last_baro: Option<BaroSample>,
     pub last_loop: Option<LoopStatus>,
+    pub last_bench: Option<BenchStatus>,
+    pub last_rc: Option<RcInput>,
     /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
     /// from the start of this recording, not from the board's boot.
     first_board_missed: Option<u32>,
@@ -76,6 +78,8 @@ impl<S: Sink> Recorder<S> {
             last_mag: None,
             last_baro: None,
             last_loop: None,
+            last_bench: None,
+            last_rc: None,
             first_board_missed: None,
             synced: false,
         }
@@ -156,7 +160,16 @@ impl<S: Sink> Recorder<S> {
                 }
             }
             ActuatorCommand::ID => drop(self.record::<ActuatorCommand>(f, pc_s)?),
-            RcInput::ID => drop(self.record::<RcInput>(f, pc_s)?),
+            RcInput::ID => {
+                if let Some(m) = self.record::<RcInput>(f, pc_s)? {
+                    self.last_rc = Some(m);
+                }
+            }
+            BenchStatus::ID => {
+                if let Some(m) = self.record::<BenchStatus>(f, pc_s)? {
+                    self.last_bench = Some(m);
+                }
+            }
             BatteryStatus::ID => drop(self.record::<BatteryStatus>(f, pc_s)?),
             _ => self.count(|s| s.unknown_ids += 1),
         }
@@ -324,8 +337,11 @@ mod tests {
         s.extend(frame(&LinkStatus::default()));
         s.extend(frame(&LoopStatus::default()));
         s.extend(frame(&ActuatorCommand::default()));
+        s.extend(frame(&BenchStatus::default()));
         r.feed(&s, 0.0).unwrap();
-        assert_eq!(r.sink.files.len(), 9);
+        assert_eq!(r.sink.files.len(), 10);
+        assert!(text(&r, "bench.csv").contains(",Disarmed,"));
+        assert!(r.last_bench.is_some());
         for name in r.sink.files.keys() {
             let csv = text(&r, name);
             let lines: Vec<_> = csv.lines().collect();

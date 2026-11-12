@@ -5,7 +5,7 @@ Producer: `fsw_allocation`
 Consumer: `plant_propulsion` (sim) / ESC output driver (target) / HIL link (board -> PC)
 
 ## ActuatorCommand (1 kHz)
-Message ID 0x30 (`fc_msgs::ActuatorCommand`, `ICD_004_MAJOR` 0). Published by the control task on every step (FW-2 WP1); disarmed until bench arming (FW-2 WP4).
+Message ID 0x30 (`fc_msgs::ActuatorCommand`, `ICD_004_MAJOR` 0). Published by the control task on every step (FW-2 WP1); in FW-2 its contents come from the bench arming gate (WP4, `fc_core::bench`): disarmed, RC throttle passthrough (≤ 0.20 on every motor) or a single-motor test (≤ 0.15), until the flight core arrives in M5.
 
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|

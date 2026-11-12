@@ -18,3 +18,62 @@ pub struct LinkStatus {
     /// Frames that failed to encode or to send.
     pub tx_errors: u32,
 }
+
+// ---------------------------------------------------------------------------
+// PC → board (the uplink, FW-2 WP4). Same frame as the board → PC direction,
+// received on USART3 RX (PD9) from the ST-LINK VCP.
+// ---------------------------------------------------------------------------
+
+/// Spin one motor on the bench (FW-2 WP4). Only acted on while the bench gate
+/// is armed (RC arm switch), with the throttle stick low; otherwise the board
+/// refuses it and says why in `BenchStatus`. The board clamps `value` to its
+/// motor-test limit (0.15) and `duration_ms` to 3000, and ends the test early
+/// on `MotorTestStop`, a disarm, or no uplink frame for the link timeout.
+/// While a test runs the other motors sit at the armed idle (`motor` 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MotorTest {
+    /// ICD-005 motor number, **1-based** as in the ICD (1 FR, 2 RL, 3 FL,
+    /// 4 RR): motor 1 is `ActuatorCommand.motor[0]`.
+    pub motor: u8,
+    /// ICD-004 motor command, 0..1 (before the driver's idle mapping).
+    pub value: f32,
+    pub duration_ms: u16,
+}
+
+/// End a running motor test. The gate stays armed (motors at idle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MotorTestStop {}
+
+/// The operator confirms the props are off. The bench gate won't arm until it
+/// has had one since boot. `magic` must be [`PropsOffAck::MAGIC`], so a
+/// corrupted or misrouted frame can't stand in for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct PropsOffAck {
+    pub magic: u32,
+}
+
+impl PropsOffAck {
+    /// "PROP" in ASCII.
+    pub const MAGIC: u32 = 0x5052_4F50;
+
+    pub const fn new() -> Self {
+        Self { magic: Self::MAGIC }
+    }
+
+    pub const fn is_valid(&self) -> bool {
+        self.magic == Self::MAGIC
+    }
+}
+
+/// The PC tool is alive. `fc-link` sends one every 100 ms while it may
+/// command motors; a running motor test stops (and the gate disarms) when no
+/// uplink frame of any kind has arrived for the link timeout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LinkHeartbeat {
+    /// PC milliseconds since the tool started, for logs only.
+    pub pc_ms: u32,
+}

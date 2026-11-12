@@ -36,6 +36,13 @@
 //! RC input (FW-2 WP3, `rc.rs`): an ELRS receiver speaking CRSF on USART1,
 //! published as `RcInput` on the bus and streamed on the link at up to 50 Hz.
 //! No channels for 100 ms publishes `valid = false`.
+//!
+//! Bench arming (FW-2 WP4): the control task runs `fc_core::bench`, which
+//! arms on the RC arm switch only after a props-off acknowledgement from
+//! `fc-link`, and drives the motors by RC throttle passthrough (capped at
+//! 20 %) or a single-motor test commanded over the link. The uplink
+//! (`uplink.rs`) receives those commands on USART3 RX; `BenchStatus` goes
+//! back on the link and to the defmt log (`bench_log`). Props off.
 
 #![no_std]
 #![no_main]
@@ -50,6 +57,7 @@ mod memory;
 mod motors;
 mod rc;
 mod timing;
+mod uplink;
 
 use board::{Board, Leds};
 use defmt::{info, unwrap};
@@ -60,7 +68,7 @@ use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartTx;
 use embassy_time::{Duration, Instant, Ticker, Timer};
-use fc_msgs::{LinkStatus, Message};
+use fc_msgs::{BenchEvent, BenchState, LinkStatus, Message};
 use fc_platform::Bus;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -114,6 +122,8 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(loop_log()));
     spawner.spawn(unwrap!(cpu_load()));
     spawner.spawn(unwrap!(link(board.link_tx)));
+    spawner.spawn(unwrap!(uplink::uplink_task(board.link_rx)));
+    spawner.spawn(unwrap!(bench_log()));
     spawner.spawn(unwrap!(blink(board.leds)));
 
     // Reserved for later milestones; nothing in it is configured yet.
@@ -181,9 +191,10 @@ async fn loop_log() {
     }
 }
 
-/// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample`, `BaroSample` and
-/// `LoopStatus` from the bus, `RcInput` at up to 50 Hz, and a `LinkStatus` once a second, framed by
-/// `fc-frame` and sent over the ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
+/// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample`, `BaroSample`,
+/// `LoopStatus` and `BenchStatus` from the bus, `RcInput` at up to 50 Hz, and a `LinkStatus` once a
+/// second, framed by `fc-frame` and sent over the ST-LINK VCP by DMA from `.dma_buffers`. Record it
+/// with `tools/fc-link`.
 ///
 /// `RcInput` is decimated because the link is already ~66 % full with the IMU
 /// alone (FW-2 WP5) and its 83-byte frame at ELRS's 150-500 Hz wouldn't fit.
@@ -202,6 +213,7 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut baro = unwrap!(BUS.baro.subscribe());
     let mut loop_status = unwrap!(BUS.loop_status.subscribe());
     let mut rc = unwrap!(BUS.rc.subscribe());
+    let mut bench = unwrap!(BUS.bench.subscribe());
     let mut rc_sent: Option<(Instant, bool, bool)> = None;
     let mut status_tick = Ticker::every(Duration::from_secs(1));
     let mut status = LinkStatus::default();
@@ -215,9 +227,13 @@ async fn link(mut tx: UartTx<'static, Async>) {
             loop_status.next(),
             status_tick.next(),
         );
-        let six = match select(six, rc.next()).await {
+        let six = match select(six, select(rc.next(), bench.next())).await {
             Either::First(six) => six,
-            Either::Second(update) => {
+            Either::Second(Either::Second(update)) => {
+                send(&mut tx, buf, &update.msg, &mut status).await;
+                continue;
+            }
+            Either::Second(Either::First(update)) => {
                 let m = update.msg;
                 let due = rc_sent.is_none_or(|(t, valid, failsafe)| {
                     Instant::now() - t >= RC_LINK_PERIOD
@@ -247,6 +263,48 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 };
                 send(&mut tx, buf, &msg, &mut status).await;
             }
+        }
+    }
+}
+
+/// Logs the bench gate (FW-2 WP4) from thread mode: every event, and the
+/// state once a second while armed, so a bench session reads as a story.
+#[embassy_executor::task]
+async fn bench_log() {
+    let mut rx = unwrap!(BUS.bench.subscribe());
+    let mut events = 0u32;
+    let mut last_line = Instant::now();
+    loop {
+        let s = rx.next().await.msg;
+        let state = s.state().unwrap_or(BenchState::Disarmed);
+        if s.events != events {
+            events = s.events;
+            let e = s.event().unwrap_or(BenchEvent::None);
+            if matches!(
+                e,
+                BenchEvent::ArmRefusedThrottle
+                    | BenchEvent::ArmRefusedPropsOff
+                    | BenchEvent::ArmRefusedOverrun
+                    | BenchEvent::DisarmedRcLost
+                    | BenchEvent::DisarmedOverrun
+                    | BenchEvent::DisarmedLinkTimeout
+                    | BenchEvent::DisarmedImuTimeout
+                    | BenchEvent::TestRefusedDisarmed
+                    | BenchEvent::TestRefusedMotor
+                    | BenchEvent::TestRefusedThrottle
+            ) {
+                defmt::warn!("bench: {} (now {})", e, state);
+            } else {
+                info!("bench: {} (now {})", e, state);
+            }
+        } else if state != BenchState::Disarmed
+            && Instant::now() - last_line >= Duration::from_secs(1)
+        {
+            last_line = Instant::now();
+            info!(
+                "bench: {}, throttle {} -> motors {}, test motor {} at {} ({} ms left)",
+                state, s.throttle, s.passthrough, s.test_motor, s.test_value, s.test_left_ms
+            );
         }
     }
 }

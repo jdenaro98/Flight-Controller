@@ -34,5 +34,15 @@ pub const ACTUATOR_FEEDBACK: u8 = 0x31;
 pub const BATTERY_STATUS: u8 = 0x40;
 /// Control-loop health (FW-2 WP1), carried on the engineering link (ICD-007).
 pub const LOOP_STATUS: u8 = 0x60;
+/// Bench arming gate state (FW-2 WP4), carried on the engineering link.
+pub const BENCH_STATUS: u8 = 0x61;
 /// Engineering link health (ICD-007).
 pub const LINK_STATUS: u8 = 0xF0;
+/// PC → board (ICD-007 uplink, FW-2 WP4): spin one motor on the bench.
+pub const MOTOR_TEST: u8 = 0xF1;
+/// PC → board: end a motor test now.
+pub const MOTOR_TEST_STOP: u8 = 0xF2;
+/// PC → board: the operator confirms the props are off for this boot.
+pub const PROPS_OFF_ACK: u8 = 0xF3;
+/// PC → board: the PC tool is alive (keeps a motor test running).
+pub const LINK_HEARTBEAT: u8 = 0xF4;
