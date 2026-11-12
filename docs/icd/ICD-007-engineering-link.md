@@ -107,7 +107,7 @@ Same frame and CRC as above, link-control IDs. The board only acts on these thro
 
 | Message | ID | Payload | Board action |
 |---|---|---|---|
-| `MotorTest` | 0xF1 | `motor` u8 (ICD-005 number, **1-based**: 1 FR, 2 RL, 3 FL, 4 RR), `value` f32 (0..1), `duration_ms` u16 | If armed, `motor` exists and the throttle stick is low: that motor at `value` (clamped to 0.15) for `duration_ms` (clamped to 3000), the others at armed idle. Otherwise refused with a `BenchEvent` |
+| `MotorTest` | 0xF1 | `motor` u8 (ICD-005 number, **1-based**: 1 FR, 2 RL, 3 FL, 4 RR), `value` f32 (0..1), `duration_ms` u16 | If armed, `motor` exists and the throttle stick is low: that motor at `value` (clamped to 0.15) for `duration_ms` (clamped to 3000), the others stopped (DShot 0). Otherwise refused with a `BenchEvent` |
 | `MotorTestStop` | 0xF2 | none | Ends a running test; stays armed |
 | `PropsOffAck` | 0xF3 | `magic` u32 = 0x50524F50 ("PROP") | Allows arming for the rest of this boot |
 | `LinkHeartbeat` | 0xF4 | `pc_ms` u32 | None besides link-alive. `fc-link` sends one every 100 ms; a motor test with no uplink frame for 500 ms disarms the gate |

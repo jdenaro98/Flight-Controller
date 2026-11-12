@@ -332,6 +332,7 @@ fn motor_test_spins_one_motor_for_its_duration() {
             &[0.0, 0.0, 0.10, 0.0],
             "motor 3 is index 2"
         );
+        assert_eq!(b.g.test_motor(), Some(2), "the board stops the others");
     }
     let s = b.g.status(b.t);
     assert_eq!((s.test_motor, s.test_left_ms), (3, 1));
@@ -339,6 +340,7 @@ fn motor_test_spins_one_motor_for_its_duration() {
     assert_eq!(&cmd.motor[..4], &[0.0; 4]);
     assert!(cmd.armed, "stays armed at idle after the test");
     assert_eq!(b.event(), Some(BenchEvent::TestDone));
+    assert_eq!(b.g.test_motor(), None);
     assert_eq!(b.g.state(), BenchState::Passthrough);
 }
 

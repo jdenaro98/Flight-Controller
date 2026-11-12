@@ -120,6 +120,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 let rc = BUS.rc.latest();
                 let mut cmd = bench.step(now_us, rc.as_ref(), overran);
                 cmd.t_us = update.msg.t_us;
+                crate::motors::set_test_motor(bench.test_motor());
                 BUS.actuator.publish(cmd);
                 let done = timing::now();
                 crate::motors::command_published(done);
@@ -134,6 +135,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
             Err(_) => {
                 let now_us = Instant::now().as_micros();
                 let _ = core.imu_timeout(now_us);
+                crate::motors::set_test_motor(None);
                 BUS.actuator.publish(bench.imu_timeout(now_us));
                 crate::motors::command_published(timing::now());
                 if imu_seen {

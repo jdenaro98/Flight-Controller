@@ -3,8 +3,8 @@
 
 use fc_drivers::dshot::{
     bit_compare, command_frames, crc, decode_edges, fill_burst, frame, motor_map_ok, parse,
-    throttle, Command, Crc, DecodeError, Speed, Tolerance, BURST_LEN, FRAME_BITS, PAD_BITS,
-    THROTTLE_MAX, THROTTLE_MIN,
+    stop_all_but, throttle, Command, Crc, DecodeError, Speed, Tolerance, BURST_LEN, FRAME_BITS,
+    PAD_BITS, THROTTLE_MAX, THROTTLE_MIN,
 };
 
 #[test]
@@ -309,6 +309,29 @@ fn command_frames_apply_arming_map_and_count() {
         command_frames(&fc_msgs::ActuatorCommand::default(), &id, 0.05),
         [0; 4]
     );
+}
+
+#[test]
+fn stop_all_but_keeps_only_the_motor_under_test() {
+    let v = |u: f32| frame(throttle(u, 0.05, true), false, Crc::Normal);
+    // Motor test on motor 3 (index 2): the command spins it, the rest at 0,
+    // which the driver turns into armed idle until stop_all_but stops them.
+    let c = cmd([0.0, 0.0, 0.1, 0.0], 4, true);
+    // Identity map: output 2 keeps its frame.
+    let id = [0u8, 1, 2, 3];
+    let mut f = command_frames(&c, &id, 0.05);
+    stop_all_but(&mut f, &id, 2);
+    assert_eq!(f, [0, 0, v(0.1), 0]);
+    // Motor 0 -> output 2, 1 -> 0, 2 -> 3, 3 -> 1: motor 2 is on output 3.
+    let map = [2u8, 0, 3, 1];
+    let mut f = command_frames(&c, &map, 0.05);
+    assert_eq!(f, [v(0.0), v(0.0), v(0.0), v(0.1)]);
+    stop_all_but(&mut f, &map, 2);
+    assert_eq!(f, [0, 0, 0, v(0.1)]);
+    // A motor outside the map stops everything.
+    let mut f = command_frames(&c, &id, 0.05);
+    stop_all_but(&mut f, &id, 7);
+    assert_eq!(f, [0; 4]);
 }
 
 #[test]

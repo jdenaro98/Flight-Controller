@@ -8,8 +8,8 @@
 //! fc-link --replay logs/run-1/raw.bin --out logs/replayed
 //! fc-link --list
 //! fc-link --props-off              # also let the board arm (RC throttle passthrough)
-//! fc-link motor-test               # motors 1-4 in turn, 8 % for 2 s each
-//! fc-link motor-test -m 3 -v 0.1   # motor 3 only, 10 %
+//! fc-link motor-test               # motors 1-4, Enter for each, 10 % for 3 s
+//! fc-link motor-test -m 3 -v 0.12  # motor 3 only, 12 %
 //! ```
 //!
 //! Bench arming (FW-2 WP4): with `--props-off` or `motor-test` the tool also
@@ -73,20 +73,19 @@ struct Args {
 #[derive(Subcommand)]
 enum Cmd {
     /// Spin motors one at a time, PROPS OFF. Arm with the RC switch (throttle
-    /// low) when asked. The board caps a test at 15 % and 3 s.
+    /// low) when asked, then press Enter to spin each motor (the others stay
+    /// stopped), `r` + Enter to spin the last one again, `q` + Enter to quit.
+    /// The board caps a test at 15 % and 3 s.
     MotorTest {
         /// ICD-005 motor number: 1 FR, 2 RL, 3 FL, 4 RR. Default: 1, 2, 3, 4 in turn.
         #[arg(long, short, value_parser = clap::value_parser!(u8).range(1..=4))]
         motor: Option<u8>,
         /// Motor command, 0..0.15 (before the ESC idle offset).
-        #[arg(long, short, default_value_t = 0.08)]
+        #[arg(long, short, default_value_t = 0.10)]
         value: f32,
         /// Seconds per motor, at most 3.
-        #[arg(long, short, default_value_t = 2.0)]
+        #[arg(long, short, default_value_t = 3.0)]
         seconds: f32,
-        /// Seconds between motors.
-        #[arg(long, default_value_t = 1.0)]
-        pause: f32,
     },
 }
 
@@ -110,7 +109,6 @@ fn main() -> Result<()> {
             motor,
             value,
             seconds,
-            pause,
         }) => {
             if !(0.0..=0.15).contains(value) {
                 return Err("--value must be 0..0.15".into());
@@ -122,7 +120,6 @@ fn main() -> Result<()> {
                 motors: motor.map_or_else(|| vec![1, 2, 3, 4], |m| vec![m]),
                 value: *value,
                 duration: Duration::from_secs_f32(*seconds),
-                pause: Duration::from_secs_f32(pause.max(0.0)),
             })
         }
         None => None,
@@ -130,6 +127,7 @@ fn main() -> Result<()> {
     if args.replay.is_some() && plan.is_some() {
         return Err("motor-test needs a board, not --replay".into());
     }
+    let motor_test = plan.is_some();
     let mut uplink = if plan.is_some() || args.props_off {
         if !args.props_off && !confirm_props_off()? {
             return Err("not confirmed; nothing sent".into());
@@ -184,6 +182,28 @@ fn main() -> Result<()> {
         ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
     }
 
+    // Motor test: the operator answers prompts on stdin, one line each. A
+    // thread blocks on stdin so the read loop never does.
+    let keys = motor_test.then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else { break };
+                match bench::Key::parse(&line) {
+                    Some(k) => {
+                        if tx.send(k).is_err() {
+                            break;
+                        }
+                    }
+                    None => eprintln!("(Enter = spin, r = again, q = quit)"),
+                }
+            }
+        });
+        rx
+    });
+    // The 1 Hz status line would bury the prompts.
+    let quiet = args.quiet || motor_test;
+
     eprintln!(
         "fc-link: {port_name} at {} baud -> {}  (Ctrl-C to stop)",
         args.baud,
@@ -216,7 +236,8 @@ fn main() -> Result<()> {
             }
         }
         if let Some(u) = uplink.as_mut() {
-            let t = u.tick(start.elapsed(), rec.last_bench.as_ref());
+            let key = keys.as_ref().and_then(|k| k.try_recv().ok());
+            let t = u.tick(start.elapsed(), rec.last_bench.as_ref(), key);
             for w in &t.send {
                 if let Err(e) = port.write_all(w) {
                     eprintln!("\nfc-link: write failed: {e}");
@@ -233,7 +254,7 @@ fn main() -> Result<()> {
         }
         if Instant::now() >= next_print {
             let window = rec.take_window();
-            if !args.quiet {
+            if !quiet {
                 status_line(&rec, &window, start.elapsed());
             }
             next_print += Duration::from_secs(1);

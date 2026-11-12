@@ -15,6 +15,11 @@
 //! - a hang or a watchdog reset stops the frames altogether, which ESCs treat
 //!   as signal loss.
 //!
+//! Bench motor test (WP4): while the bench gate runs one, the control task
+//! names the motor under test ([`set_test_motor`]) and every other output
+//! gets DShot 0 (`dshot::stop_all_but`) instead of armed idle, so only that
+//! motor turns.
+//!
 //! Timing, from the DWT cycle counter, goes to [`motor_log`] once a second
 //! (thread mode, so this task never formats a defmt line):
 //! - command published → DMA started (ICD-004: < 100 µs after allocation);
@@ -29,7 +34,7 @@ use crate::board::{Irqs, MotorPort};
 use crate::memory;
 use crate::timing;
 use crate::BUS;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use defmt::{info, unwrap, warn};
 use embassy_stm32::timer::Channel;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -45,7 +50,12 @@ pub const SPEED: dshot::Speed = dshot::Speed::DShot600;
 /// ICD-005 `esc.motor_map`: flight-core motor index → output (0 = TIM1 CH1 =
 /// PE9). Moves to fc-params in M7. Fix the motor order here (WP4 checks), not
 /// in the mixer.
-pub const MOTOR_MAP: [u8; OUTPUTS] = [0, 1, 2, 3];
+///
+/// Bench 2026-11-11: the 4-in-1's ESC1-4 pads are Betaflight order (1 RR,
+/// 2 FR, 3 RL, 4 FL) wired to TIM1 CH1-4, so ICD-005 motor 1 (FR) is output 1
+/// (ESC2), 2 (RL) output 2 (ESC3), 3 (FL) output 3 (ESC4), 4 (RR) output 0
+/// (ESC1). Spin directions matched ICD-005 with no reversal.
+pub const MOTOR_MAP: [u8; OUTPUTS] = [1, 2, 3, 0];
 const _: () = assert!(
     dshot::motor_map_ok(&MOTOR_MAP),
     "esc.motor_map must be a permutation"
@@ -64,6 +74,18 @@ const BUF_LEN: usize = BURST_LEN * OUTPUTS;
 
 /// `CYCCNT` when the control task last published an `ActuatorCommand`.
 static PUBLISHED_AT: AtomicU32 = AtomicU32::new(0);
+
+/// Motor under test in a bench motor test, as index + 1 (0 = none).
+static TEST_MOTOR: AtomicU8 = AtomicU8::new(0);
+
+/// Call before publishing each `ActuatorCommand`: `Some(i)` while the bench
+/// gate runs a motor test on flight-core motor `i` (the others then get
+/// DShot 0), `None` otherwise.
+#[inline]
+pub fn set_test_motor(index: Option<usize>) {
+    let v = index.map_or(0, |i| u8::try_from(i + 1).unwrap_or(u8::MAX));
+    TEST_MOTOR.store(v, Ordering::Release);
+}
 
 /// Call right after publishing an `ActuatorCommand`, so the command → ESC
 /// latency is measured from there.
@@ -106,7 +128,11 @@ pub async fn motor_task(port: MotorPort) {
             Ok(update) => {
                 stats.missed += update.missed;
                 stats.armed += u32::from(update.msg.armed);
-                (dshot::command_frames(&update.msg, &MOTOR_MAP, IDLE), true)
+                let mut f = dshot::command_frames(&update.msg, &MOTOR_MAP, IDLE);
+                if let Some(i) = TEST_MOTOR.load(Ordering::Acquire).checked_sub(1) {
+                    dshot::stop_all_but(&mut f, &MOTOR_MAP, i as usize);
+                }
+                (f, true)
             }
             Err(_) => {
                 stats.stale += 1;

@@ -92,7 +92,7 @@ pub enum BenchState {
     Disarmed = 0,
     /// Armed, RC throttle passthrough to all motors (capped).
     Passthrough = 1,
-    /// Armed, one motor at the motor-test value, the others at idle.
+    /// Armed, one motor at the motor-test value, the others stopped (DShot 0).
     MotorTest = 2,
 }
 

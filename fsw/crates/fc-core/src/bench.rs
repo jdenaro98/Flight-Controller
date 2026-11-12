@@ -29,8 +29,10 @@
 //!   the stick has been low, so it never jumps to a raised stick;
 //! - *motor test*: one motor at `value` (clamped to [`BenchConfig::test_max`])
 //!   for `duration_ms` (clamped to [`BenchConfig::test_max_ms`]), the others
-//!   at 0 (the driver's armed idle). Starting one needs the gate armed and the
-//!   throttle stick low.
+//!   at 0 in the command. The board reads [`BenchArming::test_motor`] and
+//!   stops the other motors (DShot 0) instead of leaving them at armed idle,
+//!   so only the motor under test turns. Starting one needs the gate armed and
+//!   the throttle stick low.
 
 use fc_msgs::actuators::MAX_MOTORS;
 use fc_msgs::{ActuatorCommand, BenchEvent, BenchState, BenchStatus, MotorTest, RcInput, TimeUs};
@@ -159,6 +161,12 @@ impl BenchArming {
 
     pub fn armed(&self) -> bool {
         self.armed
+    }
+
+    /// 0-based index of the motor under test while one runs (read after
+    /// [`BenchArming::step`]); the board stops every other motor.
+    pub fn test_motor(&self) -> Option<usize> {
+        self.test.filter(|_| self.armed).map(|t| t.index)
     }
 
     pub fn state(&self) -> BenchState {

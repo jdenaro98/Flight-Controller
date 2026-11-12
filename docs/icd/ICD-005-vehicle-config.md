@@ -71,7 +71,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 |-------|------|---------|-------|
 | `esc.protocol` | enum | DSHOT600 | PWM, ONESHOT125, DSHOT150/300/600 |
 | `esc.bidir` | bool | true | Bidirectional DShot for RPM |
-| `esc.motor_map` | [u8;8] | [0,1,2,3] | Flight-core motor index -> physical output |
+| `esc.motor_map` | [u8;8] | [0,1,2,3] | Flight-core motor index -> physical output. NUCLEO bench (FW-2 WP4): [1, 2, 3, 0], `MOTOR_MAP` in `motors.rs` (ESC pads in Betaflight order) |
 | `esc.pwm_min_us`, `esc.pwm_max_us` | u16 | 1000, 2000 | PWM only |
 | `esc.pole_pairs` | u8 | 7 | For RPM conversion |
 

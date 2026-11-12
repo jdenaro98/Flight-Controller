@@ -29,7 +29,8 @@ pub struct LinkStatus {
 /// refuses it and says why in `BenchStatus`. The board clamps `value` to its
 /// motor-test limit (0.15) and `duration_ms` to 3000, and ends the test early
 /// on `MotorTestStop`, a disarm, or no uplink frame for the link timeout.
-/// While a test runs the other motors sit at the armed idle (`motor` 0).
+/// While a test runs the board stops the other motors (DShot 0), so only the
+/// motor under test turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct MotorTest {
