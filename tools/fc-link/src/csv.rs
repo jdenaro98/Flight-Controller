@@ -146,13 +146,18 @@ impl CsvRow for BatteryStatus {
 impl CsvRow for LinkStatus {
     const FILE: &'static str = "link_status.csv";
     fn header() -> String {
-        "t_us,frames_sent,imu_missed,tx_errors".into()
+        "t_us,frames_sent,imu_missed,tx_errors,actuator_missed,bytes_sent".into()
     }
     fn row(&self, out: &mut String) {
         write!(
             out,
-            "{},{},{},{}",
-            self.t_us, self.frames_sent, self.imu_missed, self.tx_errors
+            "{},{},{},{},{},{}",
+            self.t_us,
+            self.frames_sent,
+            self.imu_missed,
+            self.tx_errors,
+            self.actuator_missed,
+            self.bytes_sent
         )
         .unwrap();
     }

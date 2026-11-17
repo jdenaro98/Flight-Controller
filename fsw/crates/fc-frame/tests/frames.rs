@@ -4,7 +4,7 @@
 use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN, UPLINK_WIRE_LEN};
 use fc_msgs::{
     ActuatorCommand, BaroSample, BenchStatus, GpsFix, ImuSample, LinkHeartbeat, LinkStatus,
-    LoopStatus, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
+    LoopStatus, MagSample, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
 };
 
 fn imu(t_us: u64) -> ImuSample {
@@ -93,6 +93,8 @@ fn every_message_roundtrips_within_its_bound() {
         frames_sent: u32::MAX,
         imu_missed: u32::MAX,
         tx_errors: u32::MAX,
+        actuator_missed: u32::MAX,
+        bytes_sent: u32::MAX,
     });
     check(ActuatorCommand {
         t_us: u64::MAX,
@@ -149,17 +151,24 @@ fn uplink_frames_fit_the_board_deframer() {
     check(LinkHeartbeat { pc_ms: u32::MAX });
 }
 
-/// The IMU stream must fit the UART with room to spare: 1 kHz worst-case
-/// frames against 921600 baud (8N1, 10 bits per byte).
+/// Everything the board streams at its worst-case frame size must fit the
+/// link with room to spare (FW-2 WP5): 2 Mbaud, 8N1 = 200 kB/s. Rates are
+/// the nominal ones from ICD-007 "What the firmware sends"; the IMU and the
+/// actuator command at 1 kHz (the ICM runs ~2 % slower, so this is high).
 #[test]
-fn imu_stream_fits_921600_baud() {
-    let bytes_per_s = 1000 * frame_len::<ImuSample>();
-    let capacity = 921_600 / 10;
-    assert!(
-        bytes_per_s * 100 / capacity <= 70,
-        "IMU alone uses {}% of the link",
-        bytes_per_s * 100 / capacity
-    );
+fn full_stream_fits_the_link() {
+    let per_s = 1000 * frame_len::<ImuSample>()
+        + 1000 * frame_len::<ActuatorCommand>()
+        + 10 * frame_len::<GpsFix>()
+        + 100 * frame_len::<MagSample>()
+        + 50 * frame_len::<BaroSample>()
+        + 50 * frame_len::<RcInput>()
+        + 10 * frame_len::<BenchStatus>()
+        + frame_len::<LoopStatus>()
+        + frame_len::<LinkStatus>();
+    let capacity = 2_000_000 / 10;
+    let pct = per_s * 100 / capacity;
+    assert!(pct <= 65, "the stream uses {pct}% of 2 Mbaud");
 }
 
 /// Pins the byte layout, so the ICD example and any non-Rust decoder (the
@@ -171,14 +180,17 @@ fn golden_frame() {
         frames_sent: 1000,
         imu_missed: 0,
         tx_errors: 0,
+        actuator_missed: 0,
+        bytes_sent: 50_000,
     };
     let w = wire(&msg);
-    // id F0, icd 00, varint t_us C0 84 3D, varint 1000 E8 07, 00, 00, CRC LE.
+    // id F0, icd 00, varint t_us C0 84 3D, varint 1000 E8 07, 00, 00, 00,
+    // varint 50000 D0 86 03, CRC LE.
     let mut raw = w[..w.len() - 1].to_vec();
     let n = cobs::decode_in_place(&mut raw).unwrap();
     assert_eq!(
         &raw[..n - 2],
-        &[0xF0, 0x00, 0xC0, 0x84, 0x3D, 0xE8, 0x07, 0x00, 0x00]
+        &[0xF0, 0x00, 0xC0, 0x84, 0x3D, 0xE8, 0x07, 0x00, 0x00, 0x00, 0xD0, 0x86, 0x03]
     );
     // CRC-16/IBM-3740 check value from the catalogue, so a decoder written
     // elsewhere can confirm it uses the same variant.

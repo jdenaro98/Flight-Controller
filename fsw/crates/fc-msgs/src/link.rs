@@ -17,6 +17,13 @@ pub struct LinkStatus {
     pub imu_missed: u32,
     /// Frames that failed to encode or to send.
     pub tx_errors: u32,
+    /// `ActuatorCommand`s the link should have sent (every
+    /// `ACTUATOR_LINK_DIV`th) but skipped because it was busy (FW-2 WP5).
+    pub actuator_missed: u32,
+    /// Bytes handed to the UART, delimiters included, this frame excluded
+    /// (FW-2 WP5). The PC compares it with what it received to find bytes lost
+    /// between the UART and the PC (ST-LINK buffer, USB).
+    pub bytes_sent: u32,
 }
 
 // ---------------------------------------------------------------------------

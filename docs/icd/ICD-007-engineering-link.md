@@ -11,7 +11,7 @@ The board-to-PC data stream for bench work: sensor logs for Simulink and timing 
 | Item | Value |
 |---|---|
 | Port | USART3 TX (PD8) → ST-LINK V3 virtual COM port, the same USB cable as flashing. Uplink: ST-LINK VCP → USART3 RX (PD9), DMA1 S7 ring buffer (FW-2 WP4) |
-| Format | 921600 baud, 8N1, no flow control (`board::LINK_BAUD`) |
+| Format | 2 000 000 baud, 8N1, no flow control (`board::LINK_BAUD`; 921600 until FW-2 WP5). USART3's 130 MHz kernel clock divides to it exactly. `fc-link --baud` must match |
 | Direction | Board → PC for data. PC → board for bench commands (FW-2 WP4, below); HIL is added in M6 |
 
 ## Frame
@@ -26,21 +26,29 @@ COBS( msg_id u8 | icd_major u8 | payload | crc16 u16 LE ) 0x00
 | `crc16` | CRC-16/IBM-3740 (CCITT-FALSE): poly 0x1021, init 0xFFFF, no reflection, no final XOR. Check value for `"123456789"` is 0x29B1. Covers `msg_id`, `icd_major` and `payload` |
 | COBS | Consistent Overhead Byte Stuffing over the whole raw frame, so the only `0x00` on the wire is the delimiter after each frame. A receiver that joins mid-stream or loses a byte resynchronises at the next `0x00` |
 
-Worst-case frame sizes on the wire (delimiter included), from `fc_frame::frame_len`:
+## Link budget (FW-2 WP5)
+Worst-case frame sizes on the wire (delimiter included), from `fc_frame::frame_len`, at the rates in "What the firmware sends". 2 Mbaud 8N1 carries 200 kB/s. `fc-frame`'s `full_stream_fits_the_link` test fails if the worst case passes 65 %.
 
-| Message | Bytes | At its rate |
-|---|---|---|
-| `ImuSample` | 61 (typically 53) | 61 kB/s at 1 kHz: **66 %** of 921600 baud |
-| `GpsFix` | 63 | 0.6 kB/s at 10 Hz |
-| `RcInput` | 83 | largest frame (`fc_frame::MAX_WIRE_LEN`); 4.2 kB/s at the 50 Hz link rate |
-| `LinkStatus` | 31 | 1 Hz |
+| Message | Bytes | Rate | kB/s | % of 2 Mbaud |
+|---|---|---|---|---|
+| `ImuSample` | 61 (typically 53) | 1 kHz | 61.0 | 30.5 |
+| `ActuatorCommand` | 50 (typically 44) | 1 kHz | 50.0 | 25.0 |
+| `RcInput` | 83 (largest frame, `fc_frame::MAX_WIRE_LEN`) | 50 Hz | 4.2 | 2.1 |
+| `MagSample` | 30 | 100 Hz | 3.0 | 1.5 |
+| `BaroSample` | 25 | 50 Hz | 1.3 | 0.6 |
+| `GpsFix` | 63 | 10 Hz | 0.6 | 0.3 |
+| `BenchStatus` | 42 | 10 Hz | 0.4 | 0.2 |
+| `LoopStatus`, `LinkStatus` | 85, 41 | 1 Hz | 0.1 | 0.1 |
+| **Total** | | | **120.6** | **60** |
 
-The IMU stream alone takes two thirds of the link. Before adding mag, baro and GPS at full rate, check the total; if it passes ~80 %, raise the baud rate (the ST-LINK V3 VCP goes higher; both ends must change together) or move to USB CDC (M6 plan).
+At the old 921600 baud the same stream is 131 %, and 90 % with the actuator command decimated to 250 Hz, so the baud went up instead (WP5 options, in order: 2 Mbaud, decimate, USB CDC). `ActuatorFeedback` (56 B, bidirectional DShot, not sent yet) would add 28 % at 1 kHz: decimate it, or move to USB CDC (M6), when it lands. The fallback if the ST-LINK can't carry 2 Mbaud cleanly is `ACTUATOR_LINK_DIV = 4` in `main.rs` and 921600 on both ends.
 
-Example, the `LinkStatus { t_us: 1000000, frames_sent: 1000, imu_missed: 0, tx_errors: 0 }` frame:
+`fc-link` measures the real load every second (`link ... kB/s ... %`) and prints the mean and the worst second at the end; `LinkStatus.bytes_sent` against the bytes it received gives "lost bytes" between the UART and the PC.
+
+Example, the `LinkStatus { t_us: 1000000, frames_sent: 1000, imu_missed: 0, tx_errors: 0, actuator_missed: 0, bytes_sent: 50000 }` frame:
 ```
-raw:  F0 00 C0 84 3D E8 07 00 00 A2 01
-wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
+raw:  F0 00 C0 84 3D E8 07 00 00 00 D0 86 03 81 41
+wire: 02 F0 06 C0 84 3D E8 07 01 01 06 D0 86 03 81 41 00
 ```
 `fc-frame`'s `golden_frame` test pins this.
 
@@ -54,10 +62,11 @@ wire: 02 F0 06 C0 84 3D E8 07 01 03 A2 01 00
 | `BaroSample` | 0x03 | every sample on the bus (50 Hz) | ICD-001. From FW-1 WP6b |
 | `LoopStatus` | 0x60 | 1 Hz | Control-loop health, below. From FW-2 WP1 |
 | `BenchStatus` | 0x61 | 10 Hz, plus at once on every bench event | Bench arming gate, below. From FW-2 WP4. `fc-link` writes `bench.csv` |
+| `ActuatorCommand` | 0x30 | every `ACTUATOR_LINK_DIV`th control step (1 = every step, ~978 Hz) | ICD-004. From FW-2 WP5. `fc-link` writes `actuator.csv` |
 | `RcInput` | 0x05 | at most 50 Hz (newest after ≥ 20 ms), plus at once whenever `valid` or `failsafe` changes | ICD-001. From FW-2 WP3; the bus carries every frame (ELRS 50-500 Hz), the link is decimated to fit. `fc-link` writes `rc.csv` |
 | Other ICD-001 messages | | as their drivers publish them | |
 
-One frame is in flight at a time. If the UART is still busy when a newer IMU sample is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed`.
+One frame is in flight at a time. If the UART is still busy when a newer IMU sample or actuator command is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed` or `actuator_missed`.
 
 ## LinkStatus (1 Hz)
 | Field | Type | Unit | Notes |
@@ -66,6 +75,8 @@ One frame is in flight at a time. If the UART is still busy when a newer IMU sam
 | `frames_sent` | u32 | count | Since boot, wraps. Excludes this frame |
 | `imu_missed` | u32 | count | `ImuSample`s published but not sent (link busy). Since boot, wraps |
 | `tx_errors` | u32 | count | Frames that failed to encode or to send. Since boot, wraps |
+| `actuator_missed` | u32 | count | `ActuatorCommand`s the link meant to send (every `ACTUATOR_LINK_DIV`th) but skipped because it was busy. Since boot, wraps. FW-2 WP5 |
+| `bytes_sent` | u32 | bytes | Bytes handed to the UART, delimiters included, this frame excluded. Since boot, wraps. `fc-link` compares it with what arrived ("lost bytes"). FW-2 WP5 |
 
 ## LoopStatus (1 Hz)
 From the control task (`fsw/boards/nucleo-h723zg/src/control.rs`, FW-2 WP1). Counters are cumulative since boot and wrap; times are for the last second unless noted. `fc-link` writes it to `loop_status.csv`.
@@ -119,8 +130,9 @@ Three counters together show where samples go missing, which is what FW-1 "Done 
 |---|---|---|
 | Board: link too slow | board, `LinkStatus.imu_missed` | Topic-bus missed count |
 | Wire: corrupted bytes | `fc-link`, "bad frames" | COBS, length or CRC failure |
+| Wire: dropped bytes | `fc-link`, "lost bytes" | `LinkStatus.bytes_sent` difference minus bytes received between the same two `LinkStatus` frames (FW-2 WP5) |
 | Anywhere | `fc-link`, "IMU gaps" | Steps in `ImuSample.t_us` longer than one period (rounded, so jitter isn't a gap) |
 
 ## Open items
 - [x] PC → board direction for bench commands (FW-2 WP4). HIL (M6) and parameter upload will add IDs.
-- [ ] Measure the real ST-LINK VCP throughput and pick the final baud rate when more sensors stream.
+- [x] ST-LINK V3 VCP throughput at 2 Mbaud measured (FW-2 WP5, 2026-11-16, 300 s, `logs/wp5-2mbaud`): mean 101.3 kB/s (50.6 %), worst second 108.0 kB/s (54.0 %), with `ImuSample` and `ActuatorCommand` at 988 Hz each plus GPS, mag, baro, RC, bench and status. 0 lost bytes, 0 bad frames, 0 IMU gaps, 0 board IMU misses; 2 `actuator_missed` in 296 390 commands (238 s and 239 s, the thread-mode link task running late). CPU 5.3 % busy. 2 Mbaud stays; decimation and USB CDC aren't needed until `ActuatorFeedback` streams.

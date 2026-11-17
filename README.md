@@ -52,7 +52,7 @@ Versions, licenses and the full list of tools and dependencies are in
    `imu topic: 1000 received, 0 missed`. Within a few seconds the GPS logs
    `gps: receiver heard at 115200 baud` and `gps: configured ...`, then every
    5 s its NAV-PVT count, fix type and satellites (indoors: ~50 NAV-PVT, no
-   fix). The engineering link streams over the ST-LINK virtual COM port at 921600 baud.
+   fix). The engineering link streams over the ST-LINK virtual COM port at 2 Mbaud.
 5. Record the engineering link (leave step 4 running, or reset the board
    after stopping it; the link doesn't need the debugger):
    ```sh

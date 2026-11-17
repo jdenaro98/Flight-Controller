@@ -1,6 +1,8 @@
 //! `fc-link`: records the flight controller's engineering link (FW-1 WP7,
 //! ICD-007) from the ST-LINK virtual COM port into one CSV per message type,
-//! ready for `readtable` in MATLAB. Prints link health once a second.
+//! ready for `readtable` in MATLAB. Prints link health and load once a
+//! second, and writes the CSVs out every second, so they survive a run that
+//! doesn't end with Ctrl-C.
 //!
 //! ```text
 //! fc-link                          # find the ST-LINK port, record until Ctrl-C
@@ -38,8 +40,8 @@ struct Args {
     /// Serial port. Default: the one ST-LINK port found (macOS/Windows).
     #[arg(long, short)]
     port: Option<String>,
-    /// Must match the firmware's `LINK_BAUD`.
-    #[arg(long, short, default_value_t = 921_600)]
+    /// Must match the firmware's `LINK_BAUD` (2 Mbaud since FW-2 WP5).
+    #[arg(long, short, default_value_t = 2_000_000)]
     baud: u32,
     /// Output directory. Default: logs/run-<unix time>.
     #[arg(long, short)]
@@ -143,7 +145,7 @@ fn main() -> Result<()> {
         let bytes = std::fs::read(path)?;
         rec.feed(&bytes, 0.0)?;
         rec.flush()?;
-        summary(&rec, None, &out);
+        summary(&rec, None, &out, args.baud, None);
         return Ok(());
     }
 
@@ -211,6 +213,7 @@ fn main() -> Result<()> {
     );
     let start = Instant::now();
     let mut next_print = start + Duration::from_secs(1);
+    let mut load = Load::default();
     let mut buf = [0u8; 4096];
 
     while !stop.load(Ordering::SeqCst) {
@@ -254,8 +257,15 @@ fn main() -> Result<()> {
         }
         if Instant::now() >= next_print {
             let window = rec.take_window();
+            load.add(window.bytes);
             if !quiet {
-                status_line(&rec, &window, start.elapsed());
+                status_line(&rec, &window, start.elapsed(), args.baud);
+            }
+            // Write the CSVs out every second, so a run that ends any other
+            // way than Ctrl-C (terminal closed, USB pulled) keeps its data.
+            rec.flush()?;
+            if let Some(w) = raw.as_mut() {
+                w.flush()?;
             }
             next_print += Duration::from_secs(1);
         }
@@ -270,18 +280,48 @@ fn main() -> Result<()> {
     if let Some(mut w) = raw {
         w.flush()?;
     }
-    summary(&rec, Some(start.elapsed()), &out);
+    summary(&rec, Some(start.elapsed()), &out, args.baud, Some(&load));
     Ok(())
 }
 
-fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
+/// Link load per one-second window (FW-2 WP5).
+#[derive(Default)]
+struct Load {
+    seconds: u64,
+    bytes: u64,
+    peak: u64,
+}
+
+impl Load {
+    fn add(&mut self, bytes: u64) {
+        // The first window includes the start-up drain; skip it.
+        if self.seconds > 0 {
+            self.bytes += bytes;
+            self.peak = self.peak.max(bytes);
+        }
+        self.seconds += 1;
+    }
+}
+
+/// Share of the link `bytes_per_s` takes at `baud`, 8N1 (10 bits a byte).
+fn load_pct(bytes_per_s: f64, baud: u32) -> f64 {
+    bytes_per_s * 10.0 * 100.0 / f64::from(baud)
+}
+
+fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration, baud: u32) {
     let imu = w.frames.get("ImuSample").copied().unwrap_or(0);
+    let act = w.frames.get("ActuatorCommand").copied().unwrap_or(0);
     let errors = w.bad_frames + w.overflows + w.bad_payloads + w.icd_mismatches;
     let mut line = format!(
-        "{:6.0} s  imu {imu:4}/s  gaps {}  board missed {}  wire errors {errors}",
+        "{:6.0} s  link {:5.1} kB/s {:3.0} %  imu {imu:4}/s  act {act:4}/s  gaps {}  board missed {}/{}  lost bytes {}  wire errors {errors}",
         t.as_secs_f64(),
+        w.bytes as f64 / 1000.0,
+        load_pct(w.bytes as f64, baud),
         w.imu_gap_samples,
         rec.board_imu_missed().map_or("-".into(), |m| m.to_string()),
+        rec.board_actuator_missed()
+            .map_or("-".into(), |m| m.to_string()),
+        rec.link_bytes_lost().map_or("-".into(), |m| m.to_string()),
     );
     if let Some(m) = &rec.last_imu {
         line += &format!(
@@ -347,15 +387,37 @@ fn status_line(rec: &Recorder<DirSink>, w: &Stats, t: Duration) {
     println!("{line}");
 }
 
-fn summary(rec: &Recorder<DirSink>, elapsed: Option<Duration>, out: &std::path::Path) {
+fn summary(
+    rec: &Recorder<DirSink>,
+    elapsed: Option<Duration>,
+    out: &std::path::Path,
+    baud: u32,
+    load: Option<&Load>,
+) {
     let t = rec.totals();
     eprintln!();
     if let Some(e) = elapsed {
         eprintln!("recorded {:.1} s", e.as_secs_f64());
     }
+    if let Some(l) = load.filter(|l| l.seconds > 1) {
+        let mean = l.bytes as f64 / (l.seconds - 1) as f64;
+        eprintln!(
+            "link load at {baud} baud: mean {:.1} kB/s ({:.1} %), peak second {:.1} kB/s ({:.1} %)",
+            mean / 1000.0,
+            load_pct(mean, baud),
+            l.peak as f64 / 1000.0,
+            load_pct(l.peak as f64, baud)
+        );
+    }
     for (name, n) in &t.frames {
         eprintln!("  {name:14} {n}");
     }
+    eprintln!(
+        "  board actuator missed {}\n  link bytes lost      {}",
+        rec.board_actuator_missed()
+            .map_or("-".into(), |m| m.to_string()),
+        rec.link_bytes_lost().map_or("-".into(), |m| m.to_string()),
+    );
     eprintln!(
         "  IMU gaps (t_us)      {}\n  board IMU missed     {}\n  bad frames (CRC/COBS) {}\n  overflows            {}\n  bad payloads         {}\n  ICD mismatches       {}\n  unknown IDs          {}",
         t.imu_gap_samples,
