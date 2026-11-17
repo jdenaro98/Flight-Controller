@@ -6,6 +6,14 @@ version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+name = "fc_sil"
+# staticlib: linked into harness_closed_loop's SIL block (MATLAB Function +
+# coder.ceval); rlib: for the Rust tests.
+crate-type = ["staticlib", "rlib"]
+
 [dependencies]
 fc-core.workspace = true
 fc-msgs.workspace = true
+fc-params.workspace = true
+fc-vectors.workspace = true
