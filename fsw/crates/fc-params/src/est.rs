@@ -110,7 +110,7 @@ pub struct EstParams {
 }
 
 const fn deg(d: f64) -> f32 {
-    (d * core::f64::consts::PI / 180.0) as f32
+    (core::f64::consts::PI / 180.0 * d) as f32
 }
 
 impl EstParams {
@@ -167,8 +167,8 @@ impl EstParams {
         og_alt_tol: 2.0,
         og_time_s: 1.0,
         home_source: 1,
-        home_lat_rad: 47.6062 * core::f64::consts::PI / 180.0,
-        home_lon_rad: -122.3321 * core::f64::consts::PI / 180.0,
+        home_lat_rad: core::f64::consts::PI / 180.0 * 47.6062,
+        home_lon_rad: core::f64::consts::PI / 180.0 * -122.3321,
         home_alt_m: (50.0 + -22.41) as f32,
         dt: 1e-3,
         g: 9.80665,

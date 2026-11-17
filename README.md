@@ -23,6 +23,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/crates/fc-params` | Runtime parameters: airframe, sensor orientation, gains |
 | `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
 | `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |
+| `fsw/vectors` | Host-only reader for the Simulink back-to-back vectors in `models/test-vectors/`; the `fc-core` tests use it to check each Rust port against its model (vectors are gitignored: regenerate them in MATLAB, then `FC_VECTORS_REQUIRED=1 cargo test`) |
 | `hw/<board>` | CubeMX `.ioc` used to plan pins and clocks. Code generation is not used |
 | `tools/` | Ground-side tools. `tools/fc-link`: records the engineering link to CSV for MATLAB, and runs bench motor tests (`docs/bench-arming.md`) |
 

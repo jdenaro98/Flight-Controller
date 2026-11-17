@@ -686,6 +686,7 @@ dependencies = [
 name = "fc-vectors"
 version = "0.1.0"
 dependencies = [
+ "fc-params",
  "serde_json",
 ]
 

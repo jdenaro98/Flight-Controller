@@ -27,42 +27,37 @@ fn stage_rates_over_one_second() {
 }
 
 #[test]
-fn position_never_shares_a_step_with_attitude() {
+fn position_runs_on_a_mode_logic_step() {
+    // Same step as mode logic, as in Simulink: ALT_HOLD's velocity setpoint
+    // is the measured velocity mode logic saw.
     for step in 0..10 * POSITION_DIV {
         let d = Due::at(step);
-        assert!(!(d.position && d.attitude), "step {step}");
+        assert!(!d.position || d.mode_logic, "step {step}");
         assert_eq!(d.mode_logic, d.attitude);
     }
-    assert!(Due::at(0).attitude, "first step runs everything at 500 Hz");
-    assert!(Due::at(1).position);
+    assert!(Due::at(0).position, "first step runs everything");
+    assert!(!Due::at(1).position);
 }
 
 #[test]
 fn stages_run_in_order_and_mark_once_each() {
     let mut cl = ControlLoop::new(4);
     let mut seen = Vec::new();
-    cl.step(&imu(1_000), |s| seen.push(s)); // step 0: even
+    cl.step(&imu(1_000), |s| seen.push(s)); // step 0: everything
     assert_eq!(
         seen,
         [
             Stage::Estimator,
             Stage::ModeLogic,
+            Stage::Position,
             Stage::Attitude,
             Stage::Rate,
             Stage::Allocation
         ]
     );
     seen.clear();
-    cl.step(&imu(2_000), |s| seen.push(s)); // step 1: position
-    assert_eq!(
-        seen,
-        [
-            Stage::Estimator,
-            Stage::Position,
-            Stage::Rate,
-            Stage::Allocation
-        ]
-    );
+    cl.step(&imu(2_000), |s| seen.push(s)); // step 1: odd, 1 kHz stages only
+    assert_eq!(seen, [Stage::Estimator, Stage::Rate, Stage::Allocation]);
 }
 
 #[test]

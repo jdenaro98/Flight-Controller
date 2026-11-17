@@ -423,6 +423,13 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
             vectors.description = ['harness_closed_loop whole-chain vectors: the standard mission ' ...
                 'on the estimate. See README.md.'];
             save(fullfile(outDir, [name '.mat']), '-struct', 'vectors');
+            % The flight software's parameter sets, for the Rust whole-chain
+            % replay (fc-core tests/closed_loop_vectors.rs).
+            fswParams = struct('est', r.cfg.est, 'rate', r.cfg.rate, 'att', r.cfg.att, ...
+                'pos', r.cfg.pos, 'ml', r.cfg.ml, 'alloc', r.cfg.alloc);
+            fid = fopen(fullfile(outDir, [name '_fsw_params.json']), 'w');
+            fprintf(fid, '%s', jsonencode(fswParams));
+            fclose(fid);
             for s = fieldnames(streams).'
                 v = rmfield(streams.(s{1}), 't');
                 cols = {}; fmts = {}; data = zeros(numel(streams.(s{1}).t), 0);
@@ -431,6 +438,8 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
                     a = double(x);
                     if isinteger(x) || islogical(x)
                         fm = '%d';
+                    elseif isa(x, 'double')
+                        fm = '%.17g';                 % lat/lon: 9 digits is 6 cm
                     else
                         fm = '%.9g';
                     end

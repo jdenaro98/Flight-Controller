@@ -13,6 +13,8 @@
 //! worst mismatch per column, which is what you need to find where a port
 //! diverges from the model.
 
+pub mod params;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -181,6 +183,14 @@ impl Params {
         self.v.get(key).is_some()
     }
 
+    /// A nested parameter struct (`cfg.est` in a whole-chain params file).
+    pub fn sub(&self, key: &str) -> Params {
+        Params {
+            name: format!("{}.{key}", self.name),
+            v: self.get(key).clone(),
+        }
+    }
+
     fn get(&self, key: &str) -> &serde_json::Value {
         self.v
             .get(key)
@@ -292,8 +302,17 @@ impl Checker {
         }
     }
 
-    /// Compare `got` against column `col` of `want` at `row`.
+    /// Compare `got` against column `col` of `want` at `row`, an f32 (or
+    /// small integer or boolean) field: the expected value is rounded to f32
+    /// first, as the CSV's 9 significant digits are meant to be read.
     pub fn check(&mut self, want: &Table, row: usize, col: &str, got: f64, tol: Tol) {
+        let w = want.f32(row, col) as f64;
+        self.value(row, col, got, w, tol);
+    }
+
+    /// Like [`Checker::check`] for an f64 or u64 field (`lat_rad`, `t_us`):
+    /// no rounding to f32.
+    pub fn check_f64(&mut self, want: &Table, row: usize, col: &str, got: f64, tol: Tol) {
         let w = want.f64(row, col);
         self.value(row, col, got, w, tol);
     }

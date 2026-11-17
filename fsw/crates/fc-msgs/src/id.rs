@@ -30,6 +30,28 @@ pub const RC_INPUT: u8 = 0x05;
 pub const VEHICLE_STATE: u8 = 0x20;
 /// ICD-002, origin of the N frame.
 pub const HOME_POSITION: u8 = 0x21;
+/// ICD-003, from mode logic.
+pub const FLIGHT_MODE: u8 = 0x22;
+/// ICD-003.
+pub const POSITION_SETPOINT: u8 = 0x23;
+/// ICD-003.
+pub const ATTITUDE_SETPOINT: u8 = 0x24;
+/// ICD-003.
+pub const RATE_SETPOINT: u8 = 0x25;
+/// ICD-003, rate controller → allocation.
+pub const TORQUE_THRUST_DEMAND: u8 = 0x26;
+/// ICD-003, allocation → rate controller.
+pub const ALLOCATION_STATUS: u8 = 0x27;
+/// ICD-003, rate loop terms (logging, autotune).
+pub const RATE_CTRL_STATUS: u8 = 0x28;
+/// ICD-003, allocation detail (logging, tuning).
+pub const ALLOC_LOG: u8 = 0x29;
+/// ICD-003, attitude loop error and limits.
+pub const ATT_CTRL_STATUS: u8 = 0x2A;
+/// ICD-003, position/velocity loop setpoints and limits.
+pub const POS_CTRL_STATUS: u8 = 0x2B;
+/// ICD-003, mode logic request, checks, land detector.
+pub const MODE_LOGIC_STATUS: u8 = 0x2C;
 /// ICD-004.
 pub const ACTUATOR_COMMAND: u8 = 0x30;
 /// ICD-004, optional ESC speed feedback.

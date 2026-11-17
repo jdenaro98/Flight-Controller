@@ -414,7 +414,7 @@ impl Estimator {
         let nh = GPS_HIST as u32;
         x.v_ins = add(x.v_ins, scale(accel_n, dt));
         x.vins_k = x.vins_k.wrapping_add(1);
-        if x.vins_k % 10 == 0 {
+        if x.vins_k.is_multiple_of(10) {
             x.vins_buf[((x.vins_k / 10) as i64 % nb) as usize] = x.v_ins;
         }
         x.e_gps_age += dt;
@@ -605,6 +605,10 @@ fn attitude_init(f: V3, mag_b: V3, p: &EstParams) -> Quat {
 
 /// ISA pressure altitude, m (`baro_altitude.m`).
 pub fn baro_altitude(pressure_pa: f32, p: &EstParams) -> f32 {
+    // Sensitive: 1 ulp of the power is ~3 mm of altitude, and MATLAB's
+    // single `^` and libm's `powf` differ by 1 ulp on some pressures, so the
+    // vertical channel matches the model to ~1e-3, not to single precision
+    // (tests/estimator_vectors.rs, TOL_VERT).
     p.isa_t0 / p.isa_lapse * (1.0 - math::powf(pressure_pa / p.isa_p0, p.isa_lapse * p.isa_r / p.g))
 }
 

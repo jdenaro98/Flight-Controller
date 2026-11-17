@@ -34,6 +34,8 @@ Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_upd
 - `on_ground` is a placeholder: |f| within 0.5 m/s² of g, rates < 0.1 rad/s, climb rate < 0.3 m/s and within 2 m of the start altitude (baro drift), all for 1 s. Since 2026-10-30 `fsw_mode_logic` has its own land detector that knows the throttle and the commanded descent (ICD-003), and nothing reads `on_ground` any more.
 - Tilt reference: while GPS is fresh and shows a horizontal acceleration above 0.5 m/s², the attitude filter compares the velocity change over the last 1 s of fixes from GPS with the one from the IMU (rotated with the estimate), which stays right under sustained accelerations. Otherwise (not accelerating, no GPS, or just after an IMU clip) it uses gravity, down-weighting the accelerometer when |f| is away from g, and when the tilt error the gravity reference implies is over 2° (zero weight at 5°). A multirotor's accelerometer measures thrust, not gravity, so a held bank while accelerating sideways looks like a tilt error of the bank angle; |f| barely changes, so the norm gate misses it. An error that stays large for 0.5 s is corrected anyway (no lockout without GPS), and the post-clip boost bypasses the gate (2026-10-28, found by `fsw_attitude_ctrl` test 13).
 
+Rust: `fc_msgs::VehicleState`, link/log ID 0x20 (FW-3). Estimator port: `fc_core::estimator`.
+
 ## HomePosition (on arming / on demand)
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
@@ -41,6 +43,8 @@ Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_upd
 | `lat_rad`, `lon_rad` | f64 | rad | Origin of `N` |
 | `alt_m` | f32 | m | |
 | `valid` | bool | | |
+
+Rust: `fc_msgs::HomePosition`, ID 0x21.
 
 Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N` matches the plant's home); 0 = the first good 3D GPS fix (for the target once arming exists). `alt_m` is above the WGS-84 ellipsoid (ICD-000).
 
