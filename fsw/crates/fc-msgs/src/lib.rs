@@ -20,12 +20,14 @@ pub mod actuators;
 pub mod id;
 pub mod link;
 pub mod sensors;
+pub mod state;
 pub mod system;
 
 pub use actuators::{ActuatorCommand, ActuatorFeedback};
 pub use link::{LinkHeartbeat, LinkStatus, MotorTest, MotorTestStop, PropsOffAck};
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
+pub use state::{HomePosition, VehicleState};
 pub use system::{BenchEvent, BenchState, BenchStatus, LoopStatus};
 
 /// Microseconds since boot (ICD-000). The embassy time driver ticks at 1 MHz,
@@ -37,6 +39,9 @@ pub type Vec3 = [f32; 3];
 
 /// Major version of ICD-001 (sensor bus). Draft v0.1, so 0 until it is frozen.
 pub const ICD_001_MAJOR: u8 = 0;
+
+/// Major version of ICD-002 (vehicle state). Draft v0.1, so 0.
+pub const ICD_002_MAJOR: u8 = 0;
 
 /// Major version of ICD-004 (actuator bus). Draft v0.1, so 0.
 pub const ICD_004_MAJOR: u8 = 0;
@@ -79,6 +84,8 @@ impl_message! {
     GpsFix => id::GPS_FIX, ICD_001_MAJOR;
     RcInput => id::RC_INPUT, ICD_001_MAJOR;
     BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
+    VehicleState => id::VEHICLE_STATE, ICD_002_MAJOR;
+    HomePosition => id::HOME_POSITION, ICD_002_MAJOR;
     ActuatorCommand => id::ACTUATOR_COMMAND, ICD_004_MAJOR;
     ActuatorFeedback => id::ACTUATOR_FEEDBACK, ICD_004_MAJOR;
     LoopStatus => id::LOOP_STATUS, ICD_007_MAJOR;

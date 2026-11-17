@@ -4,7 +4,7 @@
 use fc_msgs::{
     id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, BenchEvent, BenchState,
     BenchStatus, FixType, GpsFix, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
-    MaxSize, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
+    HomePosition, MaxSize, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput, VehicleState,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -275,6 +275,40 @@ fn fix_type_matches_icd_values() {
 }
 
 #[test]
+fn vehicle_state_roundtrip() {
+    roundtrip(&VehicleState {
+        t_us: 42_000_001,
+        q_nb: [0.9, 0.1, -0.2, 0.3],
+        rate_b: [0.1, -0.2, 0.3],
+        ang_accel_b: [0.0; 3],
+        accel_n: [0.5, -0.5, 0.01],
+        vel_n: [1.0, 2.0, -0.3],
+        pos_n: [10.0, -20.0, -5.0],
+        gyro_bias_b: [1e-3, -2e-3, 3e-4],
+        att_valid: true,
+        vel_valid: false,
+        pos_valid: true,
+        alt_valid: true,
+        att_std_rad: 0.01,
+        pos_std_m: [1.5, 1.5, 0.3],
+        on_ground: true,
+    });
+    roundtrip(&VehicleState::default());
+}
+
+#[test]
+fn home_position_keeps_f64_precision() {
+    let home = HomePosition {
+        t_us: 7,
+        lat_rad: 0.830_886_563_291_416_1,
+        lon_rad: -2.135_087_718_461_342_4,
+        alt_m: 27.59,
+        valid: true,
+    };
+    roundtrip(&home);
+}
+
+#[test]
 fn ids_unique_and_in_their_ranges() {
     let sensors = [
         (ImuSample::ID, ImuSample::NAME),
@@ -289,6 +323,9 @@ fn ids_unique_and_in_their_ranges() {
             assert_ne!(a, b, "{name} and {other} share an ID");
         }
     }
+    assert!(id::STATE_CONTROL.contains(&VehicleState::ID));
+    assert!(id::STATE_CONTROL.contains(&HomePosition::ID));
+    assert_ne!(VehicleState::ID, HomePosition::ID);
     assert!(id::POWER.contains(&BatteryStatus::ID));
     assert!(id::LINK.contains(&LinkStatus::ID));
     assert!(id::ACTUATORS.contains(&ActuatorCommand::ID));

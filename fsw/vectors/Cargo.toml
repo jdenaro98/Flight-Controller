@@ -1,0 +1,10 @@
+[package]
+name = "fc-vectors"
+description = "Host-only reader for the Simulink back-to-back test vectors (models/test-vectors)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1"

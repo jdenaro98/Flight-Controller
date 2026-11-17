@@ -26,6 +26,10 @@ pub const MAG_SAMPLE: u8 = 0x02;
 pub const BARO_SAMPLE: u8 = 0x03;
 pub const GPS_FIX: u8 = 0x04;
 pub const RC_INPUT: u8 = 0x05;
+/// ICD-002, estimator output (FW-3).
+pub const VEHICLE_STATE: u8 = 0x20;
+/// ICD-002, origin of the N frame.
+pub const HOME_POSITION: u8 = 0x21;
 /// ICD-004.
 pub const ACTUATOR_COMMAND: u8 = 0x30;
 /// ICD-004, optional ESC speed feedback.

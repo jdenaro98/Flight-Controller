@@ -5,3 +5,5 @@
 
 pub mod bench;
 pub mod control_loop;
+pub mod estimator;
+pub mod math;
