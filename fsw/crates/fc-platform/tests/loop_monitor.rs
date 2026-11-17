@@ -9,9 +9,10 @@ const C_PER_US: u32 = 520;
 fn counts_overruns_misses_and_dt_rejects() {
     let mut m = LoopMonitor::new(HZ, 200);
     m.status(0); // starts the window
-    m.step(10 * C_PER_US, Some(20 * C_PER_US), 0, false);
-    m.step(200 * C_PER_US, None, 2, true); // exactly the budget: not an overrun
-    m.step(201 * C_PER_US, Some(15 * C_PER_US), 0, true);
+    assert!(!m.step(10 * C_PER_US, Some(20 * C_PER_US), 0, false));
+    // exactly the budget: not an overrun
+    assert!(!m.step(200 * C_PER_US, None, 2, true));
+    assert!(m.step(201 * C_PER_US, Some(15 * C_PER_US), 0, true));
     m.imu_timeout();
     let s = m.status(1_000_000);
     assert_eq!(s.steps, 3);

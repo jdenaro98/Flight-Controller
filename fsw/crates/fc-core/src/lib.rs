@@ -3,4 +3,5 @@
 //! host and runs in the SIL harness against the Simulink models.
 #![no_std]
 
+pub mod bench;
 pub mod control_loop;

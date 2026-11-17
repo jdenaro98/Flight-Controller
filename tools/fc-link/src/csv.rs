@@ -4,8 +4,8 @@
 //! recording started; `t_us` is the board's sample time.
 
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, GpsFix, ImuSample, LinkStatus, LoopStatus,
-    MagSample, RcInput,
+    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkStatus,
+    LoopStatus, MagSample, RcInput,
 };
 use std::fmt::Write;
 
@@ -201,5 +201,38 @@ impl CsvRow for ActuatorCommand {
             write!(out, ",{m}").unwrap();
         }
         write!(out, ",{},{}", self.num_motors, self.armed as u8).unwrap();
+    }
+}
+
+impl CsvRow for BenchStatus {
+    const FILE: &'static str = "bench.csv";
+    fn header() -> String {
+        "t_us,state,props_off_ack,rc_ok,arm_switch,throttle,passthrough,test_motor,test_value,\
+test_left_ms,last_event,events"
+            .into()
+    }
+    fn row(&self, out: &mut String) {
+        // State and event by name, so the CSV reads without the ICD.
+        let state = self
+            .state()
+            .map_or_else(|| self.state.to_string(), |s| format!("{s:?}"));
+        let event = self
+            .event()
+            .map_or_else(|| self.last_event.to_string(), |e| format!("{e:?}"));
+        write!(
+            out,
+            "{},{state},{},{},{},{},{},{},{},{},{event},{}",
+            self.t_us,
+            self.props_off_ack as u8,
+            self.rc_ok as u8,
+            self.arm_switch as u8,
+            self.throttle,
+            self.passthrough,
+            self.test_motor,
+            self.test_value,
+            self.test_left_ms,
+            self.events
+        )
+        .unwrap();
     }
 }

@@ -390,6 +390,18 @@ pub const fn motor_map_ok<const N: usize>(map: &[u8; N]) -> bool {
     true
 }
 
+/// Bench motor test (FW-2 WP4): every output except the one motor `keep`
+/// (flight-core index) maps to gets DShot 0, so only that motor turns instead
+/// of the rest idling. `keep` outside the map stops everything.
+pub fn stop_all_but<const N: usize>(frames: &mut [u16; N], map: &[u8; N], keep: usize) {
+    let keep_out = map.get(keep).map(|&o| usize::from(o));
+    for (out, f) in frames.iter_mut().enumerate() {
+        if Some(out) != keep_out {
+            *f = frame(0, false, Crc::Normal);
+        }
+    }
+}
+
 /// The frame for each of `N` physical outputs from one `ActuatorCommand`
 /// (ICD-004): flight-core motor `i` (below `num_motors`) goes to output
 /// `map[i]` at [`throttle`]`(motor[i], idle, armed)`. Outputs no motor maps to

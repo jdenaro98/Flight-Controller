@@ -23,10 +23,10 @@ pub mod sensors;
 pub mod system;
 
 pub use actuators::{ActuatorCommand, ActuatorFeedback};
-pub use link::LinkStatus;
+pub use link::{LinkHeartbeat, LinkStatus, MotorTest, MotorTestStop, PropsOffAck};
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
-pub use system::LoopStatus;
+pub use system::{BenchEvent, BenchState, BenchStatus, LoopStatus};
 
 /// Microseconds since boot (ICD-000). The embassy time driver ticks at 1 MHz,
 /// so on the target this is `Instant::as_micros()`.
@@ -82,5 +82,10 @@ impl_message! {
     ActuatorCommand => id::ACTUATOR_COMMAND, ICD_004_MAJOR;
     ActuatorFeedback => id::ACTUATOR_FEEDBACK, ICD_004_MAJOR;
     LoopStatus => id::LOOP_STATUS, ICD_007_MAJOR;
+    BenchStatus => id::BENCH_STATUS, ICD_007_MAJOR;
     LinkStatus => id::LINK_STATUS, ICD_007_MAJOR;
+    MotorTest => id::MOTOR_TEST, ICD_007_MAJOR;
+    MotorTestStop => id::MOTOR_TEST_STOP, ICD_007_MAJOR;
+    PropsOffAck => id::PROPS_OFF_ACK, ICD_007_MAJOR;
+    LinkHeartbeat => id::LINK_HEARTBEAT, ICD_007_MAJOR;
 }

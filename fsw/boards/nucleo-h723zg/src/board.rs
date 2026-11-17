@@ -14,7 +14,7 @@
 //! | GPS (u-blox M10) TX / RX | USART2 | PD5 / PD6 | morpho | DMA1 S2 TX, S3 RX |
 //! | GPS PPS | EXTI10 | PE10 | morpho | |
 //! | Compass (QMC5883) + baro (BMP388) SCL / SDA | I2C1, 400 kHz | PB8 / PB9 | D15 / D14 | DMA1 S5 TX, S6 RX |
-//! | Engineering link TX | USART3 | PD8 | ST-LINK VCP | DMA1 S4 TX |
+//! | Engineering link TX / RX (uplink, FW-2 WP4) | USART3 | PD8 / PD9 | ST-LINK VCP | DMA1 S4 TX, S7 RX |
 //! | LEDs LD1 / LD2 / LD3 | GPIO out | PB0 / PE1 / PB14 | on board | |
 //! | Watchdog | IWDG1 (LSI 32 kHz) | | | |
 //! | Motors 1-4 (DShot600 to the 4-in-1 ESC) | TIM1 CH1-CH4 | PE9 / PE11 / PE13 / PE14 | D6 / D5 / D3 / D38 | DMA2 S0 (TIM1_UP burst) |
@@ -24,7 +24,7 @@
 //! PC6-PC9 (motors 5-8),
 //! UART4 PD1/PD0 (ground station), UART7 PE8/PE7 (VTX OSD), UART5 PC12/PD2
 //! (ESC telemetry), ADC1 PA3/PC0 (battery), USB_OTG_HS PA11/PA12, SPI4
-//! PE2/PE5/PE6 (spare bus), and DMA1 S7 plus DMA2 S1 and S4-S7.
+//! PE2/PE5/PE6 (spare bus), and DMA2 S1 and S4-S7.
 //!
 //! The DShot loopback self-test (`examples/dshot_loopback.rs`) captures on
 //! TIM2 CH1, PA0 (D32), with DMA2 S1; the main firmware leaves both alone.
@@ -42,7 +42,7 @@ use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::CountingMode;
 use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
-use embassy_stm32::usart::{self, Uart, UartTx};
+use embassy_stm32::usart::{self, Uart, UartRx, UartTx};
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -83,8 +83,8 @@ pub const RC_TIMEOUT_US: u64 = 100_000;
 /// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority`. DMA2 S0 is the DShot burst (FW-2 WP2); TIM1 itself raises no interrupt |
 /// | P3 | TIM8_BRK_TIM12 | embassy time driver (TIM12; TIM8's break IRQ shares the vector, unused) |
 /// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task, control loop (FW-2 WP1) and motor output (WP2). CEC is otherwise unused |
-/// | P7 | USART1, USART2, I2C1_EV, I2C1_ER | RC, GPS, compass, baro: low rate, must not jitter the IMU path |
-/// | thread | | RC, GPS, mag, baro, telemetry, housekeeping tasks |
+/// | P7 | USART1, USART2, USART3, I2C1_EV, I2C1_ER | RC, GPS, engineering link (uplink RX, FW-2 WP4), compass, baro: low rate, must not jitter the IMU path |
+/// | thread | | RC, GPS, mag, baro, telemetry, uplink, housekeeping tasks |
 pub mod prio {
     use super::Priority;
 
@@ -134,6 +134,7 @@ bind_interrupts!(pub struct Irqs {
     EXTI15_10 => crate::timing::ImuEdgeStamp, exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
     USART1 => usart::InterruptHandler<peripherals::USART1>;
     USART2 => usart::InterruptHandler<peripherals::USART2>;
+    USART3 => usart::InterruptHandler<peripherals::USART3>;
     I2C1_EV => i2c::EventInterruptHandler<peripherals::I2C1>;
     I2C1_ER => i2c::ErrorInterruptHandler<peripherals::I2C1>;
     DMA1_STREAM0 => dma::InterruptHandler<peripherals::DMA1_CH0>;
@@ -143,6 +144,7 @@ bind_interrupts!(pub struct Irqs {
     DMA1_STREAM4 => dma::InterruptHandler<peripherals::DMA1_CH4>;
     DMA1_STREAM5 => dma::InterruptHandler<peripherals::DMA1_CH5>;
     DMA1_STREAM6 => dma::InterruptHandler<peripherals::DMA1_CH6>;
+    DMA1_STREAM7 => dma::InterruptHandler<peripherals::DMA1_CH7>;
     DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
     DMA2_STREAM2 => dma::InterruptHandler<peripherals::DMA2_CH2>;
     DMA2_STREAM3 => dma::InterruptHandler<peripherals::DMA2_CH3>;
@@ -184,6 +186,7 @@ pub fn set_irq_priorities() {
     interrupt::TIM8_BRK_TIM12.set_priority(prio::TIME_DRIVER);
     interrupt::USART1.set_priority(prio::SLOW_IO);
     interrupt::USART2.set_priority(prio::SLOW_IO);
+    interrupt::USART3.set_priority(prio::SLOW_IO);
     interrupt::I2C1_EV.set_priority(prio::SLOW_IO);
     interrupt::I2C1_ER.set_priority(prio::SLOW_IO);
 }
@@ -256,7 +259,6 @@ pub struct Spare {
         Peri<'static, peripherals::PE5>, // MISO
         Peri<'static, peripherals::PE6>, // MOSI
     ),
-    pub dma1_ch7: Peri<'static, peripherals::DMA1_CH7>,
     pub dma2: (
         Peri<'static, peripherals::DMA2_CH1>,
         Peri<'static, peripherals::DMA2_CH4>,
@@ -273,8 +275,11 @@ pub struct Board {
     /// Shared by the QMC5883 compass (0x0D or 0x2C) and the BMP388 (0x76 or 0x77).
     /// Wrap it in an [`I2c1Bus`] to share it.
     pub i2c1: I2c1,
-    /// Engineering link out over the ST-LINK VCP. TX only for now.
+    /// Engineering link out over the ST-LINK VCP.
     pub link_tx: UartTx<'static, Async>,
+    /// Engineering link in (PC → board commands, FW-2 WP4). `uplink.rs`
+    /// turns it into a ring-buffered reader.
+    pub link_rx: UartRx<'static, Async>,
     /// Independent watchdog, configured but not started; the control task
     /// starts and feeds it (`control.rs`).
     pub watchdog: IndependentWatchdog<'static, peripherals::IWDG1>,
@@ -334,7 +339,13 @@ impl Board {
 
         let mut link_cfg = usart::Config::default();
         link_cfg.baudrate = LINK_BAUD;
-        let link_tx = UartTx::new(p.USART3, p.PD8, p.DMA1_CH4, Irqs, link_cfg).unwrap();
+        // The pull-up keeps RX idle if the ST-LINK leaves it floating.
+        link_cfg.rx_pull = Pull::Up;
+        let (link_tx, link_rx) = Uart::new(
+            p.USART3, p.PD9, p.PD8, p.DMA1_CH4, p.DMA1_CH7, Irqs, link_cfg,
+        )
+        .unwrap()
+        .split();
 
         let watchdog = IndependentWatchdog::new(p.IWDG1, crate::control::WATCHDOG_TIMEOUT_US);
 
@@ -368,7 +379,6 @@ impl Board {
             battery_adc: (p.ADC1, p.PA3, p.PC0),
             usb: (p.USB_OTG_HS, p.PA11, p.PA12),
             spi4: (p.SPI4, p.PE2, p.PE5, p.PE6),
-            dma1_ch7: p.DMA1_CH7,
             dma2: (p.DMA2_CH1, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7),
         };
 
@@ -378,6 +388,7 @@ impl Board {
             gps,
             i2c1,
             link_tx,
+            link_rx,
             watchdog,
             motors,
             rc,

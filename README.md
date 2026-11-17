@@ -24,7 +24,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
 | `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |
 | `hw/<board>` | CubeMX `.ioc` used to plan pins and clocks. Code generation is not used |
-| `tools/` | Ground-side tools. `tools/fc-link`: records the engineering link to CSV for MATLAB |
+| `tools/` | Ground-side tools. `tools/fc-link`: records the engineering link to CSV for MATLAB, and runs bench motor tests (`docs/bench-arming.md`) |
 
 ## Getting started
 
