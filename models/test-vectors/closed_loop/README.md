@@ -16,6 +16,7 @@ Written by `harness_closed_loop` test 9 (`models/harness/run_harness_closed_loop
 | File | Contents | Rate |
 |------|----------|------|
 | `<run>.mat` | Everything below as MATLAB structs, plus `cfg` (every parameter set) | |
+| `<run>_fsw_params.json` | The flight software's parameter sets (`est`, `rate`, `att`, `pos`, `ml`, `alloc`) from `cfg`, as JSON (added 2026-11-16 for the Rust replay) | |
 | `<run>_imu.csv`, `_mag.csv`, `_baro.csv`, `_gps.csv` | Input, ICD-001, as the estimator receives them: sampled at 1 kHz, so a slower sensor's row repeats until its `t_us` changes | 1 kHz |
 | `<run>_rc.csv`, `_battery.csv` | Input, ICD-001, as mode logic receives them | 500 Hz |
 | `<run>_flight_mode.csv` | Expected output, ICD-003 FlightMode | 500 Hz |
@@ -25,4 +26,4 @@ Written by `harness_closed_loop` test 9 (`models/harness/run_harness_closed_loop
 Replay the inputs through the core, open loop. Modes and flags should match on every step. The motor commands depend on the order the tasks run in within a step and on when each rate transition picks up a new value, which here is Simulink's order (non-deterministic rate transitions, as a real scheduler's latest-value queues are). So this is not an exact oracle like the per-model vectors: expect differences of a step or two around events, and match the scheduler's order first if they are larger.
 
 ## Columns
-Column names are the bus field names. Vector fields are split as `<field>_0`, `<field>_1`, and so on. Integers and booleans are exact (booleans are 0/1). Every other field is f32 or f64, written with 9 significant digits. Units: µs for `t_us`, SI everywhere else (ICD-000).
+Column names are the bus field names. Vector fields are split as `<field>_0`, `<field>_1`, and so on. Integers and booleans are exact (booleans are 0/1). Every other field is f32 (9 significant digits, which round-trips an f32) or f64 (`lat_rad`, `lon_rad`: 17 digits; until 2026-11-16 they were written with 9, which is 6 cm of position). Units: µs for `t_us`, SI everywhere else (ICD-000).

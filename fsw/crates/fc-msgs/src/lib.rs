@@ -17,15 +17,22 @@
 #![no_std]
 
 pub mod actuators;
+pub mod control;
 pub mod id;
 pub mod link;
 pub mod sensors;
+pub mod state;
 pub mod system;
 
 pub use actuators::{ActuatorCommand, ActuatorFeedback};
+pub use control::{
+    AllocLog, AllocationStatus, AttCtrlStatus, AttitudeSetpoint, FlightMode, ModeLogicStatus, PosCtrlStatus, PositionSetpoint, RateCtrlStatus, RateSetpoint,
+    TorqueThrustDemand,
+};
 pub use link::{LinkHeartbeat, LinkStatus, MotorTest, MotorTestStop, PropsOffAck};
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
+pub use state::{HomePosition, VehicleState};
 pub use system::{BenchEvent, BenchState, BenchStatus, LoopStatus};
 
 /// Microseconds since boot (ICD-000). The embassy time driver ticks at 1 MHz,
@@ -37,6 +44,12 @@ pub type Vec3 = [f32; 3];
 
 /// Major version of ICD-001 (sensor bus). Draft v0.1, so 0 until it is frozen.
 pub const ICD_001_MAJOR: u8 = 0;
+
+/// Major version of ICD-002 (vehicle state). Draft v0.1, so 0.
+pub const ICD_002_MAJOR: u8 = 0;
+
+/// Major version of ICD-003 (control chain). Draft v0.1, so 0.
+pub const ICD_003_MAJOR: u8 = 0;
 
 /// Major version of ICD-004 (actuator bus). Draft v0.1, so 0.
 pub const ICD_004_MAJOR: u8 = 0;
@@ -79,6 +92,19 @@ impl_message! {
     GpsFix => id::GPS_FIX, ICD_001_MAJOR;
     RcInput => id::RC_INPUT, ICD_001_MAJOR;
     BatteryStatus => id::BATTERY_STATUS, ICD_001_MAJOR;
+    VehicleState => id::VEHICLE_STATE, ICD_002_MAJOR;
+    HomePosition => id::HOME_POSITION, ICD_002_MAJOR;
+    FlightMode => id::FLIGHT_MODE, ICD_003_MAJOR;
+    PositionSetpoint => id::POSITION_SETPOINT, ICD_003_MAJOR;
+    AttitudeSetpoint => id::ATTITUDE_SETPOINT, ICD_003_MAJOR;
+    RateSetpoint => id::RATE_SETPOINT, ICD_003_MAJOR;
+    TorqueThrustDemand => id::TORQUE_THRUST_DEMAND, ICD_003_MAJOR;
+    AllocationStatus => id::ALLOCATION_STATUS, ICD_003_MAJOR;
+    RateCtrlStatus => id::RATE_CTRL_STATUS, ICD_003_MAJOR;
+    AllocLog => id::ALLOC_LOG, ICD_003_MAJOR;
+    AttCtrlStatus => id::ATT_CTRL_STATUS, ICD_003_MAJOR;
+    PosCtrlStatus => id::POS_CTRL_STATUS, ICD_003_MAJOR;
+    ModeLogicStatus => id::MODE_LOGIC_STATUS, ICD_003_MAJOR;
     ActuatorCommand => id::ACTUATOR_COMMAND, ICD_004_MAJOR;
     ActuatorFeedback => id::ACTUATOR_FEEDBACK, ICD_004_MAJOR;
     LoopStatus => id::LOOP_STATUS, ICD_007_MAJOR;

@@ -62,13 +62,16 @@ These crates build for both the host and the firmware (all `no_std`):
 | `embedded-hal-async` | `fc-drivers` | 1.0.0 | `SpiDevice` and `DelayNs`, so drivers run on any chip (and on mocks) | MIT OR Apache-2.0 |
 | `cobs` | `fc-frame` | 0.3.0 | COBS framing (same version postcard uses) | MIT OR Apache-2.0 |
 | `crc` (+ `crc-catalog`) | `fc-frame` | 3.4.0 (2.5.0) | CRC-16/IBM-3740, table-driven (512 B of flash) | MIT OR Apache-2.0 |
+| `libm` | `fc-core` | 0.2.16 | `no_std` `sqrtf`, `sinf`, `atan2f`, `powf`, ... for the ported Simulink models (FW-3) | MIT OR Apache-2.0 |
 
 Test-only: `postcard` with `use-std` (`fc-msgs`), `critical-section` with
 `std` and `embassy-futures` 0.1.2 (`fc-platform`), `embedded-hal-mock` 0.11.1
-and `embassy-futures` (`fc-drivers`).
+and `embassy-futures` (`fc-drivers`). `fsw/vectors` (`fc-vectors`, host
+only, a dev-dependency of `fc-core`) reads the Simulink back-to-back vectors
+with `serde_json` 1.0.154 (MIT OR Apache-2.0).
 
-`fc-hal`, `fc-core`, `fc-params` and `sil` have no external
-dependencies yet. `fc-core` must stay free of embassy.
+`fc-hal`, `fc-params` and `sil` have no external dependencies yet. `fc-core`
+has only `libm` and must stay free of embassy.
 
 ## PC tool dependencies
 

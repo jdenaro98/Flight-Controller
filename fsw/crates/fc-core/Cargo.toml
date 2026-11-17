@@ -12,4 +12,10 @@ defmt = ["dep:defmt", "fc-msgs/defmt"]
 [dependencies]
 fc-msgs.workspace = true
 fc-hal.workspace = true
+fc-params.workspace = true
+# no_std sqrt/sin/atan2/pow for the ported models (MIT OR Apache-2.0).
+libm = "0.2"
 defmt = { version = "1", optional = true }
+
+[dev-dependencies]
+fc-vectors.workspace = true

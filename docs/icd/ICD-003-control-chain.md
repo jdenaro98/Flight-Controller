@@ -13,6 +13,9 @@ fsw_allocation --> AllocationStatus --> fsw_rate_ctrl (next step, anti-windup)
 
 Each mode decides which level it injects at: acro writes `RateSetpoint` directly, angle writes `AttitudeSetpoint`, position hold writes `PositionSetpoint`. Lower controllers don't know which mode is active, except via `FlightMode.flags`. The scheduler routes by the flags: the attitude controller takes `fsw_pos_ctrl`'s `AttitudeSetpoint` while bit2 is set and mode logic's otherwise, the rate controller takes the attitude controller's `RateSetpoint` while bit1 is set and mode logic's otherwise (`models/fsw/build_mode_logic_harness.m`, blocks `route_att_sp` and `route_rate_sp`).
 
+## Rust types (FW-3)
+`fc_msgs::control`: `FlightMode` 0x22, `PositionSetpoint` 0x23, `AttitudeSetpoint` 0x24, `RateSetpoint` 0x25, `TorqueThrustDemand` 0x26, `AllocationStatus` 0x27, `RateCtrlStatus` 0x28, `AllocLog` 0x29, `AttCtrlStatus` 0x2A, `PosCtrlStatus` 0x2B, `ModeLogicStatus` 0x2C (link/log IDs). Ports: `fc_core::modes`, `fc_core::control::{position, attitude, rate}`, `fc_core::allocation`, wired in `fc_core::control_loop`.
+
 ## FlightMode (500 Hz, from `fsw_mode_logic`)
 | Field | Type | Notes |
 |-------|------|-------|

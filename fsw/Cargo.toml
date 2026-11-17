@@ -9,6 +9,7 @@ members = [
     "crates/fc-platform",
     "crates/fc-frame",
     "sil",
+    "vectors",
     "boards/nucleo-h723zg",
 ]
 # `cargo build` / `cargo test` from fsw/ only touches the host-buildable crates.
@@ -23,6 +24,7 @@ default-members = [
     "crates/fc-platform",
     "crates/fc-frame",
     "sil",
+    "vectors",
 ]
 
 [workspace.package]
@@ -38,6 +40,7 @@ fc-drivers = { path = "crates/fc-drivers" }
 fc-params = { path = "crates/fc-params" }
 fc-platform = { path = "crates/fc-platform" }
 fc-frame = { path = "crates/fc-frame" }
+fc-vectors = { path = "vectors" }
 
 [profile.dev]
 # Unoptimized embedded Rust is very slow and large; keep debug info but optimize.
