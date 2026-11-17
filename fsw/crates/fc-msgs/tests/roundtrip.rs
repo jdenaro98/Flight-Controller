@@ -131,6 +131,8 @@ fn link_status_roundtrip() {
         frames_sent: u32::MAX,
         imu_missed: 12,
         tx_errors: 0,
+        actuator_missed: 3,
+        bytes_sent: u32::MAX,
     });
 }
 

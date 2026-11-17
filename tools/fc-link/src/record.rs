@@ -34,6 +34,8 @@ pub struct Stats {
     pub unknown_ids: u64,
     /// IMU samples missing between consecutive `t_us`, from the gaps.
     pub imu_gap_samples: u64,
+    /// Bytes received, good or not (FW-2 WP5 link load).
+    pub bytes: u64,
 }
 
 pub struct Recorder<S: Sink> {
@@ -53,9 +55,16 @@ pub struct Recorder<S: Sink> {
     pub last_loop: Option<LoopStatus>,
     pub last_bench: Option<BenchStatus>,
     pub last_rc: Option<RcInput>,
-    /// `imu_missed` from the first `LinkStatus` seen, so drops are counted
-    /// from the start of this recording, not from the board's boot.
-    first_board_missed: Option<u32>,
+    /// The first `LinkStatus` seen, so the board's counters are taken from
+    /// the start of this recording, not from its boot.
+    first_status: Option<LinkStatus>,
+    /// Bytes received before the frame being decoded, and before the first
+    /// and newest `LinkStatus` frames: compared with the board's
+    /// `bytes_sent` to find bytes lost on the way.
+    rx_pos: u64,
+    frame_start: u64,
+    first_status_pos: u64,
+    last_status_pos: u64,
     /// A delimiter has been seen. Until then the bytes are the tail of a
     /// frame sent before the recording started, so a failure isn't an error.
     synced: bool,
@@ -80,14 +89,21 @@ impl<S: Sink> Recorder<S> {
             last_loop: None,
             last_bench: None,
             last_rc: None,
-            first_board_missed: None,
+            first_status: None,
+            rx_pos: 0,
+            frame_start: 0,
+            first_status_pos: 0,
+            last_status_pos: 0,
             synced: false,
         }
     }
 
     /// Process bytes as they arrive. `pc_s`: receive time, s since start.
     pub fn feed(&mut self, bytes: &[u8], pc_s: f64) -> io::Result<()> {
+        let n = bytes.len() as u64;
+        self.count(|s| s.bytes += n);
         for &b in bytes {
+            self.rx_pos += 1;
             let joined_mid_frame = !self.synced;
             self.synced |= b == 0;
             // Copy the frame out so `self` is free for handling it.
@@ -96,6 +112,9 @@ impl<S: Sink> Recorder<S> {
                 Some(Ok(f)) => Ok((f.id, f.icd_major, f.payload.to_vec())),
                 Some(Err(e)) => Err(e),
             };
+            // `frame_start` is where this frame began until it is handled,
+            // then where the next one begins.
+            let start = std::mem::replace(&mut self.frame_start, self.rx_pos);
             match frame {
                 Ok((id, icd_major, payload)) => {
                     let f = Frame {
@@ -103,7 +122,7 @@ impl<S: Sink> Recorder<S> {
                         icd_major,
                         payload: &payload,
                     };
-                    self.dispatch(&f, pc_s)?;
+                    self.dispatch(&f, start, pc_s)?;
                 }
                 Err(_) if joined_mid_frame => {}
                 Err(Error::Overflow) => self.count(|s| s.overflows += 1),
@@ -118,7 +137,7 @@ impl<S: Sink> Recorder<S> {
         f(&mut self.totals);
     }
 
-    fn dispatch(&mut self, f: &Frame<'_>, pc_s: f64) -> io::Result<()> {
+    fn dispatch(&mut self, f: &Frame<'_>, start: u64, pc_s: f64) -> io::Result<()> {
         match f.id {
             ImuSample::ID => {
                 if let Some(m) = self.record::<ImuSample>(f, pc_s)? {
@@ -135,8 +154,12 @@ impl<S: Sink> Recorder<S> {
             }
             LinkStatus::ID => {
                 if let Some(m) = self.record::<LinkStatus>(f, pc_s)? {
-                    self.first_board_missed.get_or_insert(m.imu_missed);
+                    if self.first_status.is_none() {
+                        self.first_status = Some(m);
+                        self.first_status_pos = start;
+                    }
                     self.last_status = Some(m);
+                    self.last_status_pos = start;
                 }
             }
             MagSample::ID => {
@@ -214,8 +237,33 @@ impl<S: Sink> Recorder<S> {
 
     /// IMU samples the board says it skipped since this recording started.
     pub fn board_imu_missed(&self) -> Option<u32> {
-        let first = self.first_board_missed?;
-        Some(self.last_status?.imu_missed.wrapping_sub(first))
+        let first = self.first_status?;
+        Some(self.last_status?.imu_missed.wrapping_sub(first.imu_missed))
+    }
+
+    /// `ActuatorCommand`s the board meant to send but skipped since this
+    /// recording started (FW-2 WP5).
+    pub fn board_actuator_missed(&self) -> Option<u32> {
+        let first = self.first_status?;
+        Some(
+            self.last_status?
+                .actuator_missed
+                .wrapping_sub(first.actuator_missed),
+        )
+    }
+
+    /// Bytes the board sent between the first and the newest `LinkStatus`
+    /// that never arrived here (ST-LINK buffer overrun, USB), FW-2 WP5.
+    /// Negative would mean extra bytes: noise, or a board reset mid-recording.
+    /// `None` until two `LinkStatus` frames have arrived.
+    pub fn link_bytes_lost(&self) -> Option<i64> {
+        let (first, last) = (self.first_status?, self.last_status?);
+        if self.last_status_pos == self.first_status_pos {
+            return None;
+        }
+        let sent = last.bytes_sent.wrapping_sub(first.bytes_sent);
+        let got = self.last_status_pos - self.first_status_pos;
+        Some(i64::from(sent) - got as i64)
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
@@ -390,6 +438,46 @@ mod tests {
         assert_eq!(r.board_imu_missed(), Some(2));
         assert_eq!(r.take_window(), t);
         assert_eq!(r.take_window(), Stats::default());
+    }
+
+    #[test]
+    fn link_load_and_lost_bytes() {
+        let mut r = Recorder::new(MemSink::default(), 1000);
+        let imus: Vec<u8> = (1..=3).flat_map(|i| frame(&imu(i * 1000))).collect();
+        let first = frame(&LinkStatus {
+            bytes_sent: 5_000,
+            actuator_missed: 1,
+            ..Default::default()
+        });
+        // The board sent the first status and the IMU frames, then the
+        // second status, which counts them all.
+        let sent = (first.len() + imus.len()) as u32;
+        let second = |bytes_sent| {
+            frame(&LinkStatus {
+                bytes_sent,
+                actuator_missed: 4,
+                ..Default::default()
+            })
+        };
+        let mut s = vec![0x11, 0x22, 0x00]; // tail of an earlier frame
+        s.extend(&first);
+        s.extend(&imus);
+        s.extend(second(5_000 + sent));
+        r.feed(&s, 0.0).unwrap();
+        assert_eq!(r.totals().bytes, s.len() as u64);
+        assert_eq!(r.link_bytes_lost(), Some(0));
+        assert_eq!(r.board_actuator_missed(), Some(3));
+
+        // Same again, but 7 bytes of an IMU frame vanish on the way: the frame
+        // is lost (bad frame) and the count shows the bytes.
+        let mut r = Recorder::new(MemSink::default(), 1000);
+        let mut s = first.clone();
+        s.extend(&imus[..10]);
+        s.extend(&imus[17..]);
+        s.extend(second(5_000 + sent));
+        r.feed(&s, 0.0).unwrap();
+        assert_eq!(r.link_bytes_lost(), Some(7));
+        assert_eq!(r.totals().bad_frames, 1);
     }
 
     #[test]

@@ -62,13 +62,14 @@ mod uplink;
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::select::{select, select6, Either, Either6};
+use embassy_futures::select::{select, select3, select6, Either, Either3, Either6};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartTx;
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use fc_msgs::{BenchEvent, BenchState, LinkStatus, Message};
+use fc_platform::decimate::Decimator;
 use fc_platform::Bus;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -192,17 +193,18 @@ async fn loop_log() {
 }
 
 /// Engineering link (FW-1 WP7, ICD-007): every `ImuSample`, `GpsFix`, `MagSample`, `BaroSample`,
-/// `LoopStatus` and `BenchStatus` from the bus, `RcInput` at up to 50 Hz, and a `LinkStatus` once a
-/// second, framed by `fc-frame` and sent over the ST-LINK VCP by DMA from `.dma_buffers`. Record it
-/// with `tools/fc-link`.
+/// `LoopStatus` and `BenchStatus` from the bus, every `ACTUATOR_LINK_DIV`th `ActuatorCommand`,
+/// `RcInput` at up to 50 Hz, and a `LinkStatus` once a second, framed by `fc-frame` and sent over
+/// the ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
 ///
-/// `RcInput` is decimated because the link is already ~66 % full with the IMU
-/// alone (FW-2 WP5) and its 83-byte frame at ELRS's 150-500 Hz wouldn't fit.
+/// `RcInput` is decimated because its 83-byte frame at ELRS's 150-500 Hz
+/// would take a big share of the link for nothing a 50 Hz log doesn't show.
 /// A change of `valid` or `failsafe` is always sent at once.
 ///
 /// One frame is in flight at a time. If the UART is still busy when the next
-/// IMU sample arrives, the bus keeps only the newest and the skipped ones are
-/// counted in `LinkStatus::imu_missed`.
+/// IMU sample or actuator command arrives, the bus keeps only the newest and
+/// the skipped ones are counted in `LinkStatus::imu_missed` /
+/// `actuator_missed`.
 #[embassy_executor::task]
 async fn link(mut tx: UartTx<'static, Async>) {
     const N: usize = fc_frame::MAX_WIRE_LEN;
@@ -214,6 +216,8 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut loop_status = unwrap!(BUS.loop_status.subscribe());
     let mut rc = unwrap!(BUS.rc.subscribe());
     let mut bench = unwrap!(BUS.bench.subscribe());
+    let mut actuator = unwrap!(BUS.actuator.subscribe());
+    let mut actuator_div = Decimator::new(ACTUATOR_LINK_DIV);
     let mut rc_sent: Option<(Instant, bool, bool)> = None;
     let mut status_tick = Ticker::every(Duration::from_secs(1));
     let mut status = LinkStatus::default();
@@ -227,13 +231,21 @@ async fn link(mut tx: UartTx<'static, Async>) {
             loop_status.next(),
             status_tick.next(),
         );
-        let six = match select(six, select(rc.next(), bench.next())).await {
+        let six = match select(six, select3(rc.next(), bench.next(), actuator.next())).await {
             Either::First(six) => six,
-            Either::Second(Either::Second(update)) => {
+            Either::Second(Either3::Third(update)) => {
+                let d = actuator_div.on_message(update.missed);
+                status.actuator_missed = status.actuator_missed.wrapping_add(d.lost);
+                if d.send {
+                    send(&mut tx, buf, &update.msg, &mut status).await;
+                }
+                continue;
+            }
+            Either::Second(Either3::Second(update)) => {
                 send(&mut tx, buf, &update.msg, &mut status).await;
                 continue;
             }
-            Either::Second(Either::First(update)) => {
+            Either::Second(Either3::First(update)) => {
                 let m = update.msg;
                 let due = rc_sent.is_none_or(|(t, valid, failsafe)| {
                     Instant::now() - t >= RC_LINK_PERIOD
@@ -309,6 +321,12 @@ async fn bench_log() {
     }
 }
 
+/// The link sends every `ACTUATOR_LINK_DIV`th `ActuatorCommand` (FW-2 WP5).
+/// 1 = every control step (~978 Hz), which fits at 2 Mbaud (ICD-007 "Link
+/// budget"). 4 (~250 Hz) is the fallback if the link has to go back to
+/// 921600 baud.
+const ACTUATOR_LINK_DIV: u32 = 1;
+
 /// Shortest time between `RcInput` frames on the link (50 Hz).
 const RC_LINK_PERIOD: Duration = Duration::from_millis(20);
 
@@ -320,11 +338,12 @@ async fn send<M: Message>(
     status: &mut LinkStatus,
 ) {
     let sent = match fc_frame::encode(msg, buf) {
-        Ok(n) => tx.write(&buf[..n]).await.is_ok(),
-        Err(_) => false,
+        Ok(n) => tx.write(&buf[..n]).await.is_ok().then_some(n),
+        Err(_) => None,
     };
-    if sent {
+    if let Some(n) = sent {
         status.frames_sent = status.frames_sent.wrapping_add(1);
+        status.bytes_sent = status.bytes_sent.wrapping_add(n as u32);
     } else {
         status.tx_errors = status.tx_errors.wrapping_add(1);
     }

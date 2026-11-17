@@ -57,8 +57,10 @@ pub const IMU_SPI_HZ: u32 = 16_250_000;
 /// under 10 % of this.
 pub const GPS_BAUD: u32 = 115_200;
 pub const I2C1_HZ: u32 = 400_000;
-/// ST-LINK virtual COM port. 130 MHz / 921600 rounds to 0.04 % error.
-pub const LINK_BAUD: u32 = 921_600;
+/// ST-LINK virtual COM port. 130 MHz / 2 Mbaud = 65 exactly, so no baud
+/// error. Raised from 921600 in FW-2 WP5: the 1 kHz `ActuatorCommand` stream
+/// didn't fit (ICD-007 "Link budget"). `fc-link --baud` must match.
+pub const LINK_BAUD: u32 = 2_000_000;
 /// CRSF from the ELRS receiver. 130 MHz / 420000 = 309.5, so BRR 310 and
 /// 0.16 % error, well inside the receiver's tolerance.
 pub const RC_BAUD: u32 = 420_000;

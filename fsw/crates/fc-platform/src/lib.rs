@@ -31,6 +31,7 @@
 //! ```
 #![no_std]
 
+pub mod decimate;
 pub mod loop_monitor;
 pub mod timing;
 
