@@ -62,7 +62,7 @@ mod uplink;
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::select::{select, select3, select6, Either, Either3, Either6};
+use embassy_futures::select::{select, select6, Either, Either6};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
@@ -201,9 +201,10 @@ async fn loop_log() {
 /// would take a big share of the link for nothing a 50 Hz log doesn't show.
 /// A change of `valid` or `failsafe` is always sent at once.
 ///
-/// One frame is in flight at a time. If the UART is still busy when the next
-/// IMU sample or actuator command arrives, the bus keeps only the newest and
-/// the skipped ones are counted in `LinkStatus::imu_missed` /
+/// One frame is in flight at a time. IMU samples and actuator commands are
+/// served before any other frame (FW-2 WP6). If the UART is still busy when
+/// the next IMU sample or actuator command arrives, the bus keeps only the
+/// newest and the skipped ones are counted in `LinkStatus::imu_missed` /
 /// `actuator_missed`.
 #[embassy_executor::task]
 async fn link(mut tx: UartTx<'static, Async>) {
@@ -223,17 +224,31 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut status = LinkStatus::default();
 
     loop {
-        let six = select6(
-            imu.next(),
+        // Priority order, fixed by `select` polling its first future first:
+        // the per-step streams (IMU, actuator) before everything else. The
+        // bus keeps only the newest value, so a stream is lost only if the
+        // link spends a whole control period (~1 ms) on other frames while
+        // two of its values arrive. Serving IMU and actuator first bounds that
+        // to one other frame (an 83-byte `RcInput`, ~0.4 ms at 2 Mbaud).
+        // Before WP6 the actuator stream came last, and the 1 Hz burst
+        // (LinkStatus + LoopStatus + mag + RC, all within ~1 ms of each whole
+        // second) lost 2 commands in the WP5 run.
+        let per_step = select(imu.next(), actuator.next());
+        let rest = select6(
             gps.next(),
             mag.next(),
             baro.next(),
             loop_status.next(),
             status_tick.next(),
+            select(rc.next(), bench.next()),
         );
-        let six = match select(six, select3(rc.next(), bench.next(), actuator.next())).await {
-            Either::First(six) => six,
-            Either::Second(Either3::Third(update)) => {
+        let rest = match select(per_step, rest).await {
+            Either::First(Either::First(update)) => {
+                status.imu_missed = status.imu_missed.wrapping_add(update.missed);
+                send(&mut tx, buf, &update.msg, &mut status).await;
+                continue;
+            }
+            Either::First(Either::Second(update)) => {
                 let d = actuator_div.on_message(update.missed);
                 status.actuator_missed = status.actuator_missed.wrapping_add(d.lost);
                 if d.send {
@@ -241,11 +256,21 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 }
                 continue;
             }
-            Either::Second(Either3::Second(update)) => {
-                send(&mut tx, buf, &update.msg, &mut status).await;
-                continue;
+            Either::Second(rest) => rest,
+        };
+        match rest {
+            Either6::First(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Second(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Third(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Fourth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
+            Either6::Fifth(()) => {
+                let msg = LinkStatus {
+                    t_us: Instant::now().as_micros(),
+                    ..status
+                };
+                send(&mut tx, buf, &msg, &mut status).await;
             }
-            Either::Second(Either3::First(update)) => {
+            Either6::Sixth(Either::First(update)) => {
                 let m = update.msg;
                 let due = rc_sent.is_none_or(|(t, valid, failsafe)| {
                     Instant::now() - t >= RC_LINK_PERIOD
@@ -256,24 +281,9 @@ async fn link(mut tx: UartTx<'static, Async>) {
                     rc_sent = Some((Instant::now(), m.valid, m.failsafe));
                     send(&mut tx, buf, &m, &mut status).await;
                 }
-                continue;
             }
-        };
-        match six {
-            Either6::First(update) => {
-                status.imu_missed = status.imu_missed.wrapping_add(update.missed);
+            Either6::Sixth(Either::Second(update)) => {
                 send(&mut tx, buf, &update.msg, &mut status).await;
-            }
-            Either6::Second(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either6::Third(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either6::Fourth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either6::Fifth(update) => send(&mut tx, buf, &update.msg, &mut status).await,
-            Either6::Sixth(()) => {
-                let msg = LinkStatus {
-                    t_us: Instant::now().as_micros(),
-                    ..status
-                };
-                send(&mut tx, buf, &msg, &mut status).await;
             }
         }
     }
