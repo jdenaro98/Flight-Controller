@@ -217,7 +217,7 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
             cfg = closed_loop_setup('hex_x_7in');
             cfg.ml.mode_slots = uint8([8; 3; 4]);       % switch low = AUTOTUNE
             mission = closed_loop_mission(100, {0, 'mode', 0; 10, 'arm', 1; 11, 'thr', 0.8
-                                                14.5, 'thr', 0.5; 16, 'mode', -1; 60, 'mode', 1; 62, 'rtl', 1});
+                                                14.5, 'thr', 0.5; 16, 'mode', -1; 60, 'mode', 1; 62, 'nav', 1});
             r = fly_closed_loop(cfg, mission);
             st = double(r.at_status.state);
             m.states = st([true; diff(st) ~= 0]).';

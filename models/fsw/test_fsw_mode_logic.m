@@ -90,13 +90,14 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             ml = mode_logic_params();
             for f = fieldnames(ml).'
                 v = ml.(f{1});
-                if any(strcmp(f{1}, {'rc_map', 'mode_slots'}))
+                if any(strcmp(f{1}, {'rc_map', 'mode_slots', 'nav_slots'}))
                     tc.verifyClass(v, 'uint8', f{1});
                 else
                     tc.verifyClass(v, 'single', f{1});
                 end
             end
             tc.verifyTrue(all(ismember(ml.mode_slots, uint8([1 2 3 4 6 8]))));
+            tc.verifyTrue(all(ismember(ml.nav_slots, uint8([0 1 2 3 4 5 6 8]))));
             tc.verifyTrue(all(ml.rc_map(1:6) >= 1 & ml.rc_map(1:6) <= 16));
             tc.verifyLessThan(ml.batt_v_crit, ml.batt_v_low);
             tc.verifyLessThan(ml.hte_min, ml.hover_thrust);
@@ -139,7 +140,7 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
                      'tilted',       tc.rc(),                   vsTilt, 24, 8
                      'battery low',  tc.rc(),                   vs, 3.4*6, 16
                      'no position',  tc.rc('mode', tc.SwPos),   tc.vs('pos_valid', false), 24, 32
-                     'RTL selected', tc.rc('rtl', 1),           vs, 24, 32};
+                     'RTL selected', tc.rc('nav', 1),           vs, 24, 32};
             m = struct();
             for k = 1:size(cases, 1)
                 s = mode_logic_state_init(ml);
@@ -290,15 +291,15 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             [s, o] = tc.hold(ml, s, 0.3, tc.rc('arm', 1, 'mode', tc.SwAlt, 'roll', 1, 'thr', 0.5), vsm);
             tc.verifyEqual(double(o.pos.vel_n(1:2)), [1; 2], 'AbsTol', 1e-6);
             tc.verifyEqual(norm(double(o.pos.accel_n(1:2))), tc.G0*tan(double(ml.alt_tilt_max)), 'RelTol', 1e-4);
-            % RTL switch away from home: RTL; within rtl_direct_radius: LAND.
-            [s, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'rtl', 1, 'thr', 0.5), vs);
+            % Nav switch high away from home: RTL; within rtl_direct_radius: LAND.
+            [s, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'nav', 1, 'thr', 0.5), vs);
             tc.verifyEqual(double(o.mode.mode), tc.RTL);
             [s, ~] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0.5), vs);
-            [s, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'rtl', 1, 'thr', 0.5), tc.vs('pos', [1 1 -5]));
+            [s, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'nav', 1, 'thr', 0.5), tc.vs('pos', [1 1 -5]));
             tc.verifyEqual(double(o.mode.mode), tc.LAND);
             % Once RTL has handed over to LAND, an estimator dropout (an IMU
             % clip on touchdown) doesn't hand the sticks back.
-            [~, o] = tc.hold(ml, s, 0.5, tc.rc('arm', 1, 'mode', tc.SwPos, 'rtl', 1, 'thr', 0.5), ...
+            [~, o] = tc.hold(ml, s, 0.5, tc.rc('arm', 1, 'mode', tc.SwPos, 'nav', 1, 'thr', 0.5), ...
                 tc.vs('pos', [1 1 -5], 'att_valid', false, 'alt_valid', false));
             tc.verifyEqual(double(o.mode.mode), tc.LAND);
             % AUTOTUNE reports mode 8 and flies as ALT_HOLD, or as ANGLE
@@ -313,6 +314,28 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'thr', 0.5), ...
                 tc.vs('pos', [10 0 -5], 'alt_valid', false));
             tc.verifyEqual([double(o.mode.mode) double(o.mode.flags) double(o.mode.failsafe_reason)], [8 35 3]);
+            % Nav switch (Justin's layout): mode switch low/mid ANGLE, high
+            % ACRO; nav low = the mode switch, mid POS_HOLD, high RTL, in
+            % any mode switch position.
+            ml = mode_logic_params();
+            ml.mode_slots = uint8([2; 2; 1]);
+            ml.nav_slots = uint8([0; 4; 5]);
+            want = [tc.ANGLE tc.ANGLE tc.ACRO; tc.POS_HOLD tc.POS_HOLD tc.POS_HOLD; tc.RTL tc.RTL tc.RTL];
+            sw = [tc.SwAngle tc.SwAlt tc.SwPos];
+            got = zeros(3);
+            for i = 1:3
+                for j = 1:3
+                    s = tc.armedInAir(ml, sw(j), vs);
+                    [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', sw(j), 'nav', sw(i), 'thr', 0.5), vs);
+                    got(i, j) = double(o.mode.mode);
+                end
+            end
+            tc.verifyEqual(got, want);
+            % Nav switch unmapped: mid-stick channel 7 does nothing.
+            ml.rc_map(7) = 0;
+            s = tc.armedInAir(ml, tc.SwPos, vs);
+            [~, o] = tc.hold(ml, s, 0.01, tc.rc('arm', 1, 'mode', tc.SwPos, 'nav', 1, 'thr', 0.5), vs);
+            tc.verifyEqual(double(o.mode.mode), tc.ACRO);
         end
 
         function t06_failsafes(tc)
@@ -336,6 +359,21 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             tc.verifyEqual(double(o.mode.mode), tc.RTL);
             [~, o] = tc.hold(ml, s, 0.1, tc.rc('arm', 1, 'mode', tc.SwAlt, 'thr', 0.5), vs);
             tc.verifyEqual([double(o.mode.mode) double(o.mode.failsafe_reason)], [tc.ALT_HOLD 0]);
+            % Any switch move hands back, even one that keeps the requested
+            % mode (nav mid POS_HOLD overrides the mode switch here).
+            ml2 = ml;
+            ml2.mode_slots = uint8([2; 2; 1]);
+            ml2.nav_slots = uint8([0; 4; 5]);
+            pilot2 = tc.rc('arm', 1, 'mode', tc.SwAngle, 'nav', 0, 'thr', 0.5);
+            lost2 = pilot2; lost2.valid = false;
+            s = tc.armedInAir(ml2, tc.SwAngle, vs);
+            [s, o] = tc.hold(ml2, s, 0.1, pilot2, vs);
+            tc.verifyEqual(double(o.mode.mode), tc.POS_HOLD);
+            [s, ~] = tc.hold(ml2, s, 1, lost2, vs);
+            [s, o] = tc.hold(ml2, s, 0.1, pilot2, vs);
+            tc.verifyEqual([double(o.mode.mode) double(o.mode.failsafe_reason)], [tc.RTL 1]);
+            [~, o] = tc.hold(ml2, s, 0.1, tc.rc('arm', 1, 'mode', tc.SwAlt, 'nav', 0, 'thr', 0.5), vs);
+            tc.verifyEqual([double(o.mode.mode) double(o.mode.failsafe_reason)], [tc.POS_HOLD 0]);
             % RC loss without position: FAILSAFE (descent, no position hold).
             vsNoPos = tc.vs('pos', [20 0 -5], 'pos_valid', false);
             [~, o] = tc.hold(ml, s0, 1, lost, vsNoPos);
@@ -720,14 +758,14 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
         %% Unit-test helpers
         function r = rc(~, varargin)
             % RcInput with the default map: name/value pairs roll, pitch,
-            % yaw, thr, arm, mode, rtl (stick/switch values), valid.
+            % yaw, thr, arm, mode, nav (stick/switch values), valid.
             o = struct('roll', 0, 'pitch', 0, 'yaw', 0, 'thr', 0, 'arm', -1, ...
-                'mode', -1, 'rtl', -1, 'valid', 1);
+                'mode', -1, 'nav', -1, 'valid', 1);
             for k = 1:2:numel(varargin)
                 o.(varargin{k}) = varargin{k + 1};
             end
             ch = zeros(16, 1, 'single');
-            ch(1:7) = [o.roll o.pitch o.yaw o.thr o.arm o.mode o.rtl];
+            ch(1:7) = [o.roll o.pitch o.yaw o.thr o.arm o.mode o.nav];
             r = struct('t_us', uint64(0), 'channels', ch, 'rssi', uint8(100), ...
                 'failsafe', false, 'valid', o.valid > 0);
         end
@@ -840,13 +878,13 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             mode(t >= 13 & t < 22) = 1;
             mode(t >= 23 & t < 25) = 0;                % moves: ends the RC-loss RTL
             mode(t >= 25) = 1;
-            rtl = -ones(n, 1);
-            rtl(t >= 9 & t < 10) = 1;                  % RTL switch
+            nav = -ones(n, 1);
+            nav(t >= 9 & t < 10) = 1;                  % nav switch high: RTL
             valid = true(n, 1);
             valid(t >= 12 & t < 12.2) = false;         % glitch
             valid(t >= 20 & t < 21.5) = false;         % RC loss -> RTL
             ch = zeros(n, 16);
-            ch(:, 1:7) = [st, thr, arm, mode, rtl];
+            ch(:, 1:7) = [st, thr, arm, mode, nav];
             ch(abs(t - 19) < dt/2, 2) = NaN;          % non-finite channel
             in.rc.t_us = uint64(round(t*1e6));
             in.rc.channels = ch;
@@ -1027,7 +1065,7 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
                     ml.rtl_alt = single(6);
                     useTruth = 0;
                     ev = {0, 'arm', -1; 3, 'arm', 1; 0, 'mode', tc.SwAlt; 4, 'thr', 0.8; 6, 'thr', 0.5
-                          8, 'mode', tc.SwPos; 9, 'pitch', 0.6; 11, 'pitch', 0; 15, 'rtl', 1};
+                          8, 'mode', tc.SwPos; 9, 'pitch', 0.6; 11, 'pitch', 0; 15, 'nav', 1};
             end
             tt = (0:0.001:T).';
             ds = Simulink.SimulationData.Dataset;
@@ -1082,7 +1120,7 @@ classdef test_fsw_mode_logic < matlab.unittest.TestCase
             % [channels(16) failsafe valid] at times t from {t0, field, value}
             % events (each holds until the next one for that field).
             idx = struct('roll', 1, 'pitch', 2, 'yaw', 3, 'thr', 4, 'arm', 5, 'mode', 6, ...
-                'rtl', 7, 'valid', 18);
+                'nav', 7, 'valid', 18);
             x = zeros(numel(t), 18);
             x(:, 5) = -1; x(:, 7) = -1; x(:, 18) = 1;
             [~, order] = sort(cell2mat(ev(:, 1)));

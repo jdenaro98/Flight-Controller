@@ -146,13 +146,14 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | Param | Type | Notes |
 |-------|------|-------|
 | `rc.protocol` | enum | CRSF, SBUS, ... |
-| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, RTL switch (0 = no RTL switch). Default [1..7]. Sim: `ml.rc_map`. NUCLEO bench (FW-2 WP3): [1, 2, 4, 3, 5, 6, 7] for EdgeTX's AETR order, `RC_MAP` in `board.rs` |
+| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, nav switch (0 = no nav switch). Default [1..7] (AERT). Sim: `ml.rc_map`. NUCLEO bench (FW-2 WP3): [1, 2, 4, 3, 5, 6, 7] for EdgeTX's AETR order, `RC_MAP` in `board.rs` |
 | `rc.rates` | struct | Stick-to-rate curves for acro: `ml.acro_rate_max` [600, 600, 400] °/s and `ml.acro_expo` 0.4 per axis |
 
 ## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)
 | Param | Default | Notes |
 |-------|---------|-------|
 | `mode_slots` | [2, 3, 4] | Mode for the mode switch low/mid/high (ANGLE, ALT_HOLD, POS_HOLD). Allowed: 1 ACRO, 2, 3, 4, 6 LAND, 8 AUTOTUNE (slot it to tune) |
+| `nav_slots` | [0, 4, 5] | Nav switch low/mid/high: 0 = the mode switch decides, else a mode that overrides it (default: off, POS_HOLD, RTL). Allowed: 0, 1, 2, 3, 4, 5 RTL, 6, 8 |
 | `rc_deadband`, `rc_smooth_hz` | 0.02, 25 Hz | Stick deadband; two first-order stick low-passes |
 | `angle_max`, `yaw_rate_max`, `stick_expo`, `yaw_err_max` | 40°, 1.5 rad/s, 0.3, 0.5 rad | ANGLE tilt at full stick; yaw stick outside ACRO |
 | `hover_thrust`, `thr_max` | 0.154, 1.0 | Manual throttle curve 0 → 0, 0.5 → hover, 1 → max; also the hover estimate's start (= `pos.hover_thrust`) |

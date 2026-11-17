@@ -114,9 +114,11 @@ pub fn ml_params(j: &Params) -> MlParams {
     let u8s = |k: &str| j.nums(k).iter().map(|&v| v as u8).collect::<Vec<u8>>();
     let rc_map = u8s("rc_map");
     let slots = u8s("mode_slots");
+    let nav = u8s("nav_slots");
     MlParams {
         rc_map: core::array::from_fn(|i| rc_map[i]),
         mode_slots: core::array::from_fn(|i| slots[i]),
+        nav_slots: core::array::from_fn(|i| nav[i]),
         rc_deadband: j.f32("rc_deadband"),
         rc_smooth_hz: j.f32("rc_smooth_hz"),
         acro_rate_max: j.arr("acro_rate_max"),

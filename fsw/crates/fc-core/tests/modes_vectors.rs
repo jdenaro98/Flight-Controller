@@ -26,7 +26,7 @@ fn defaults_match_model_params() {
     assert_eq!(p.mode_slots, [1, 3, 4]);
     p.mode_slots = MlParams::DEFAULT.mode_slots;
     assert_eq!(p, MlParams::DEFAULT, "MlParams::DEFAULT differs from mode_logic_params.m");
-    assert_eq!(j.keys().len(), 55, "mode_logic_params.m changed: {:?}", j.keys());
+    assert_eq!(j.keys().len(), 56, "mode_logic_params.m changed: {:?}", j.keys());
 }
 
 #[test]

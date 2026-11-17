@@ -16,15 +16,16 @@ s.arm_sw_prev = false;                % last step's, for the rising edge
 s.arm_sw_low_seen = false;            % switch seen low since boot / the last disarm
 s.req_mode = uint8(2);                % mode the switches ask for (ANGLE until RC arrives)
 s.req_prev = uint8(2);
+s.sw_pos = uint8(0);                  % mode + 3*(nav - 1) switch positions (1..9), 0 until RC arrives
 
 % Arming, active mode, failsafe
 s.armed = false;
 s.mode = uint8(0);                    % active mode, last step (entry detection)
 s.armed_s = z;                        % s since arming
-s.fs_active = false;                  % a failsafe action holds until the mode switch moves
+s.fs_active = false;                  % a failsafe action holds until the pilot moves a switch
 s.fs_mode = uint8(0);                 % its mode (RTL, LAND or FAILSAFE)
 s.fs_reason = uint8(0);
-s.fs_req = uint8(0);                  % mode switch request when the failsafe started
+s.fs_sw = uint8(0);                   % sw_pos when the failsafe started
 s.low_latched = false;                % low/critical battery action taken this flight
 s.crit_latched = false;
 

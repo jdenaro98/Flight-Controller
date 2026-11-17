@@ -2,7 +2,7 @@ function ml = mode_logic_params()
 %MODE_LOGIC_PARAMS Tunable parameters for fsw_mode_logic (ICD-005 rc.*, batt.*, mode logic groups).
 %   ml = mode_logic_params() returns the struct the model reads as the base
 %   workspace variable `ml`. Everything numeric is single (flight core),
-%   channel maps and mode numbers are uint8.
+%   channel maps and mode slots are uint8.
 %
 %   RC channel conventions (ICD-001 RcInput after the driver's mapping):
 %   roll +1 = right, pitch +1 = stick forward (nose down), yaw +1 = right
@@ -11,13 +11,18 @@ s = @single;
 
 %% RC (ICD-005 rc.*)
 % Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch,
-% RTL switch. 0 = not used (only the RTL switch may be unused).
+% nav switch. 0 = not used (only the nav switch may be unused). This
+% default is AERT; the board's map comes from its build-time config.
 ml.rc_map = uint8([1; 2; 3; 4; 5; 6; 7]);
-% Mode for each position of the 3-position mode switch (low < -1/3, mid,
-% high > 1/3), ICD-003 numbers: 1 ACRO, 2 ANGLE, 3 ALT_HOLD, 4 POS_HOLD,
-% 6 LAND. AUTOTUNE (8) flies as ALT_HOLD (ANGLE without an altitude
-% estimate) and reports mode 8 while fsw_autotune excites the rate loop.
+% 3-position switches: low < -1/3, mid, high > 1/3. ICD-003 mode numbers:
+% 1 ACRO, 2 ANGLE, 3 ALT_HOLD, 4 POS_HOLD, 5 RTL, 6 LAND. AUTOTUNE (8)
+% flies as ALT_HOLD (ANGLE without an altitude estimate) and reports mode
+% 8 while fsw_autotune excites the rate loop.
+% Mode switch: the mode for each position (not RTL).
 ml.mode_slots = uint8([2; 3; 4]);
+% Nav switch: for each position 0 (the mode switch decides) or a mode
+% that overrides the mode switch.
+ml.nav_slots = uint8([0; 4; 5]);
 ml.rc_deadband = s(0.02);             % roll/pitch/yaw stick deadband (fraction of full stick)
 % Stick smoothing: two first-order low-passes in series at this corner
 % (25 Hz: 10-90% in 21 ms), so a 50-150 Hz RC packet staircase doesn't reach
