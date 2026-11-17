@@ -15,9 +15,10 @@
 %   Two variants, chosen by base workspace variables (closed_loop_params.m):
 %     use_truth  at the ICD-002 boundary inside fsw_mil: 1 truth (M2), 0
 %                fsw_estimator (M3).
-%     fsw_host   the block `fsw`: 1 fsw_mil (the Simulink models), 2 fsw_sil,
-%                3 fsw_hil. The last two are empty for now: same ports, motors
-%                off; M5 and M6 put the Rust core behind them.
+%     fsw_host   the block `fsw`: 1 fsw_mil (the Simulink models), 2 fsw_sil
+%                (the Rust flight core, fsw/sil, through custom code that
+%                fly_closed_loop.m sets up), 3 fsw_hil (empty for now: same
+%                ports, motors off; M6 puts the link to the board behind it).
 %
 %   fsw_mil is the wiring of fsw/build_mode_logic_harness.m: rate transitions
 %   to 1 kHz, fsw_estimator, fsw_mode_logic (500 Hz), fsw_pos_ctrl (50 Hz),
@@ -135,6 +136,7 @@ note.HorizontalAlignment = 'left';
 Simulink.BlockDiagram.arrangeSystem([mdl '/rc_and_battery']);
 Simulink.BlockDiagram.arrangeSystem([mdl '/plant']);
 Simulink.BlockDiagram.arrangeSystem([mdl '/fsw/fsw_mil']);
+Simulink.BlockDiagram.arrangeSystem([mdl '/fsw/fsw_sil']);
 set_param(mdl, 'SimulationCommand', 'update');
 save_system(mdl, mdlFile);
 fprintf('Saved %s\n', mdlFile);
@@ -230,8 +232,7 @@ for k = 1:numel(ports)
 end
 add_block('simulink/Sinks/Out1', [b '/actuator_cmd'], 'Position', [500 90 530 104]);
 buildFswMil(b, ports);
-buildFswStub(b, 'fsw_sil', ports, 'fsw_host == 2', ...
-    'SIL: the Rust flight core on the desktop goes here (M5). Motors off until then.');
+buildFswSil(b, ports);
 buildFswStub(b, 'fsw_hil', ports, 'fsw_host == 3', ...
     'HIL: the link to the H723 goes here (M6). Motors off until then.');
 end
@@ -258,6 +259,96 @@ add_block('simulink/Sources/Constant', [s '/motors_off'], 'Position', [200 80 26
 add_line(s, 'motors_off/1', 'actuator_cmd/1');
 note = Simulink.Annotation(s, text);
 note.Position = [200 150 600 190];
+end
+
+function buildFswSil(b, ports)
+% The Rust flight core (fsw/sil, libfc_sil.a) in lockstep with the plant:
+% one fc_sil_step per 1 ms. Inputs reach it at 1 kHz as in fsw_mil; the
+% core's mode logic samples RC and battery on its own 500 Hz steps, as
+% fsw_mil's rt_rc_500/rt_batt_500 do (those are kept here for the log only:
+% a second rate transition back to 1 kHz would delay the RC by a step). The custom code (header,
+% glue source, library, start/terminate calls) is set by fly_closed_loop.m
+% only when fsw_host == 2, so MIL runs never need the Rust library.
+s = variantChoice(b, 'fsw_sil', ports, 'fsw_host == 2', [250 200 400 300]);
+for nm = {'rt_imu', 'rt_mag', 'rt_baro', 'rt_gps', 'rt_rc_1k', 'rt_batt_1k'}
+    rateTransition(s, nm{1}, '1e-3');
+end
+for nm = {'rt_rc_500', 'rt_batt_500'}
+    rateTransition(s, nm{1}, '2e-3');
+end
+for nm = {'term_vtruth', 'term_rc_500', 'term_batt_500'}
+    add_block('simulink/Sinks/Terminator', [s '/' nm{1}]);
+end
+fcn(s, 'fc_sil', {
+    'function [cmd, fm] = fc_sil(imu, mag, baro, gps, rc, battery)'
+    '% One step of the Rust flight core (fsw/sil) through models/harness/sil/'
+    '% fc_sil_sim.c. Arrays in the CSV vector column order (fc_sil.h).'
+    'a_imu = [double(imu.t_us); double(imu.gyro_b(:)); double(imu.accel_b(:))'
+    '         double(imu.gyro_raw_b(:)); double(imu.temp_c); double(imu.clip_count)'
+    '         double(imu.valid); double(imu.instance)];'
+    'a_mag = [double(mag.t_us); double(mag.field_b(:)); double(mag.valid); double(mag.instance)];'
+    'a_baro = [double(baro.t_us); double(baro.pressure_pa); double(baro.temp_c); double(baro.valid)];'
+    'a_gps = [double(gps.t_us); gps.lat_rad; gps.lon_rad; double(gps.alt_m); double(gps.vel_n(:))'
+    '         double(gps.h_acc_m); double(gps.v_acc_m); double(gps.s_acc_mps); double(gps.num_sats)'
+    '         double(gps.fix_type); double(gps.valid); 0; 0; 0];'
+    'a_rc = [double(rc.t_us); double(rc.channels(:)); double(rc.rssi); double(rc.failsafe); double(rc.valid)];'
+    'a_batt = [double(battery.t_us); double(battery.voltage_v); double(battery.current_a); double(battery.valid)];'
+    'a_cmd = zeros(11, 1);'
+    'a_mode = zeros(5, 1);'
+    'ret = int32(0);'
+    'ret = coder.ceval(''fc_sil_sim_step'', coder.rref(a_imu), coder.rref(a_mag), coder.rref(a_baro), ...'
+    '    coder.rref(a_gps), coder.rref(a_rc), coder.rref(a_batt), coder.wref(a_cmd), coder.wref(a_mode));'
+    'if ret ~= 0'
+    '    error(''fc_sil: no Rust core (FC_SIL_PARAMS unset or its file failed to load: see stderr)'');'
+    'end'
+    'cmd.t_us = uint64(a_cmd(1));'
+    'cmd.motor = single(a_cmd(2:9));'
+    'cmd.num_motors = uint8(a_cmd(10));'
+    'cmd.armed = a_cmd(11) ~= 0;'
+    'fm.t_us = uint64(a_mode(1));'
+    'fm.mode = uint8(a_mode(2));'
+    'fm.armed = a_mode(3) ~= 0;'
+    'fm.flags = uint16(a_mode(4));'
+    'fm.failsafe_reason = uint8(a_mode(5));'
+    }, struct('imu', 'Bus: ImuSample', 'mag', 'Bus: MagSample', 'baro', 'Bus: BaroSample', ...
+              'gps', 'Bus: GpsFix', 'rc', 'Bus: RcInput', 'battery', 'Bus: BatteryStatus', ...
+              'cmd', 'Bus: ActuatorCommand', 'fm', 'Bus: FlightMode'), {}, '1e-3');
+add_block('simulink/Sinks/Terminator', [s '/term_fm']);
+wire(s, {'imu/1', 'rt_imu/1', 'imu_raw'
+         'mag/1', 'rt_mag/1', 'mag_raw'
+         'baro/1', 'rt_baro/1', 'baro_raw'
+         'gps/1', 'rt_gps/1', 'gps_raw'
+         'rc/1', 'rt_rc_500/1', 'rc'
+         'battery/1', 'rt_batt_500/1', 'battery'
+         'rc/1', 'rt_rc_1k/1', 'rc'
+         'battery/1', 'rt_batt_1k/1', 'battery'
+         'rt_rc_500/1', 'term_rc_500/1', 'rc_500'
+         'rt_batt_500/1', 'term_batt_500/1', 'battery_500'
+         'vehicle_state_truth/1', 'term_vtruth/1', 'vehicle_state_truth'
+         'rt_imu/1', 'fc_sil/1', 'imu_1k'
+         'rt_mag/1', 'fc_sil/2', 'mag_1k'
+         'rt_baro/1', 'fc_sil/3', 'baro_1k'
+         'rt_gps/1', 'fc_sil/4', 'gps_1k'
+         'rt_rc_1k/1', 'fc_sil/5', 'rc_1k'
+         'rt_batt_1k/1', 'fc_sil/6', 'battery_1k'
+         'fc_sil/1', 'actuator_cmd/1', 'actuator_cmd'
+         'fc_sil/2', 'term_fm/1', 'flight_mode'});
+% Logged under the fsw_mil names, so fly_closed_loop reads both the same way.
+logged = {'fc_sil/2', 'flight_mode'; 'rt_imu/1', 'imu_1k'; 'rt_mag/1', 'mag_1k'
+          'rt_baro/1', 'baro_1k'; 'rt_gps/1', 'gps_1k'; 'rt_rc_500/1', 'rc_500'
+          'rt_batt_500/1', 'battery_500'};
+logSignals(s, logged);
+end
+
+function logSignals(s, logged)
+% Log block/port outputs by name (logsout).
+for k = 1:size(logged, 1)
+    parts = split(logged{k, 1}, '/');
+    ph = get_param([s '/' parts{1}], 'PortHandles');
+    p = ph.Outport(str2double(parts{2}));
+    set_param(p, 'DataLogging', 'on', 'DataLoggingNameMode', 'Custom', ...
+        'DataLoggingName', logged{k, 2});
+end
 end
 
 function buildFswMil(b, ports)
@@ -390,13 +481,7 @@ logged = {'fsw_mode_logic/1', 'flight_mode'; 'fsw_mode_logic/2', 'ml_pos_sp'
           'fsw_allocation/3', 'alloc_log'; 'rt_imu/1', 'imu_1k'
           'rt_mag/1', 'mag_1k'; 'rt_baro/1', 'baro_1k'; 'rt_gps/1', 'gps_1k'
           'rt_rc_500/1', 'rc_500'; 'rt_batt_500/1', 'battery_500'};
-for k = 1:size(logged, 1)
-    parts = split(logged{k, 1}, '/');
-    ph = get_param([s '/' parts{1}], 'PortHandles');
-    p = ph.Outport(str2double(parts{2}));
-    set_param(p, 'DataLogging', 'on', 'DataLoggingNameMode', 'Custom', ...
-        'DataLoggingName', logged{k, 2});
-end
+logSignals(s, logged);
 end
 
 function buildStateSource(s)

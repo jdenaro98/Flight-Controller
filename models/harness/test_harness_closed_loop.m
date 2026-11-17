@@ -7,9 +7,10 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
     %   (closed_loop_mission.m) on the 7" quad-X and hex-X placeholders, on
     %   truth with ideal sensors (M2), then on fsw_estimator with every
     %   sensor error on (M3). Test 7 flies it in wind and turbulence. Test 8
-    %   runs the SIL and HIL placeholders. Test 9 writes the whole chain's
+    %   runs the HIL placeholder. Test 9 writes the whole chain's
     %   inputs and outputs to models/test-vectors/closed_loop/. Test 10 flies
-    %   a whole autotune through fsw_autotune in place. Key numbers go
+    %   a whole autotune through fsw_autotune in place. Test 11 flies the
+    %   Rust flight core (SIL, fsw/sil) against tests 5 and 6. Key numbers go
     %   to results/harness_closed_loop_test_metrics.mat.
     %
     %   Run: run_harness_closed_loop_tests  (also saves the results .mat)
@@ -180,18 +181,14 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
             tc.checkMission('hex_wind', lim);
         end
 
-        function t08_sil_hil_placeholders(tc)
+        function t08_hil_placeholder(tc)
             % Same ports, motors off: the model updates and the vehicle sits.
-            m = struct();
-            for host = [2 3]
-                cfg = closed_loop_setup('quad_x_7in', 'fsw_host', host);
-                mission = closed_loop_mission(2, {0, 'arm', 1});
-                r = fly_closed_loop(cfg, mission);
-                tc.verifyEqual(max(r.cmd.motor, [], 'all'), 0);
-                tc.verifyLessThan(max(abs(r.truth.pos_n(:, 3))), 1e-3);
-                m.(sprintf('host%d_wall_s', host)) = r.wall_s;
-            end
-            tc.record('t08_sil_hil_placeholders', m);
+            cfg = closed_loop_setup('quad_x_7in', 'fsw_host', 3);
+            mission = closed_loop_mission(2, {0, 'arm', 1});
+            r = fly_closed_loop(cfg, mission);
+            tc.verifyEqual(max(r.cmd.motor, [], 'all'), 0);
+            tc.verifyLessThan(max(abs(r.truth.pos_n(:, 3))), 1e-3);
+            tc.record('t08_hil_placeholder', struct('wall_s', r.wall_s));
         end
 
         function t09_export_vectors(tc)
@@ -209,6 +206,49 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
                 tc.verifyTrue(isfile(fullfile(outDir, [name{1} '_actuator_cmd.csv'])));
             end
             tc.record('t09_export_vectors', m);
+        end
+
+        function t11_sil_matches_mil(tc)
+            % The Rust flight core (fsw/sil) flies the standard mission on
+            % the estimate in place of the Simulink FSW (fsw_host 2), quad
+            % and hex, against tests 5 and 6. Closed loop, so the flights
+            % stay together only as far as 1-ulp differences let them.
+            lib = fullfile(fileparts(tc.ModelsDir), 'fsw', 'target', 'release', 'libfc_sil.a');
+            tc.assumeTrue(isfile(lib), ['Build the Rust core first: ' ...
+                'cd fsw && cargo build --release -p sil']);
+            m = struct();
+            for name = {'quad_est', 'hex_est'}
+                mil = tc.getRun(name{1});
+                cfg = mil.cfg;
+                cfg.fsw_host = 2;
+                sil = fly_closed_loop(cfg, closed_loop_mission());
+                tc.verifyEqual(tc.modeSequence(sil), tc.modeSequence(mil), name{1});
+                % FlightMode: MIL logs it at 500 Hz, SIL at 1 kHz.
+                j = interp1(sil.fm.t, 1:numel(sil.fm.t), mil.fm.t, 'nearest', 'extrap');
+                k = numel(sil.t);
+                both = sil.fm.armed(j) & mil.fm.armed;
+                s.mode_steps_differ = nnz(sil.fm.mode(j) ~= mil.fm.mode & both);
+                s.arm_t_diff_s = abs(sil.t(find(sil.cmd.armed, 1)) - mil.t(find(mil.cmd.armed, 1)));
+                s.disarm_t_diff_s = abs(sil.t(find(sil.cmd.armed, 1, 'last')) - mil.t(find(mil.cmd.armed, 1, 'last')));
+                s.max_pos_diff_m = max(vecnorm(sil.truth.pos_n(1:k, :) - mil.truth.pos_n(1:k, :), 2, 2));
+                s.landing_dist_m = norm(sil.truth.pos_n(end, 1:2));
+                s.mil_landing_dist_m = norm(mil.truth.pos_n(end, 1:2));
+                s.wall_s = sil.wall_s;
+                s.mil_wall_s = mil.wall_s;
+                % Measured 2026-11-17: modes equal on every step while
+                % armed, arming on the same step, the auto-disarm 2 and 6 ms
+                % apart (the land detector's timers see the touchdown a hair
+                % apart), paths within 5 mm. Limits leave room for 1-ulp
+                % drift, not for a schedule slip (a step late is 1 cm+).
+                tc.verifyLessThan(s.mode_steps_differ, numel(tc.modeSequence(mil)), name{1});
+                tc.verifyLessThan(s.arm_t_diff_s, 1e-3, name{1});
+                tc.verifyLessThan(s.disarm_t_diff_s, 0.05, name{1});
+                tc.verifyLessThan(s.max_pos_diff_m, 0.03, name{1});
+                tc.verifyLessThan(s.landing_dist_m, tc.limitsEstimate().landing_dist_m, name{1});
+                tc.verifyFalse(sil.cmd.armed(end), [name{1} ': disarmed at the end']);
+                m.(name{1}) = s;
+            end
+            tc.record('t11_sil_matches_mil', m);
         end
 
         function t10_autotune_in_the_loop(tc)
@@ -261,6 +301,12 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
             cfg = closed_loop_setup(vehicle, args{:});
             r = fly_closed_loop(cfg, closed_loop_mission());
             tc.Runs(name) = r;
+        end
+
+        function q = modeSequence(~, r)
+            % FlightMode.mode with repeats removed.
+            md = double(r.fm.mode(:)).';
+            q = md([true, diff(md) ~= 0]);
         end
 
         function lim = limitsTruth(~)
