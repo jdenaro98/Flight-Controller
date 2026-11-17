@@ -68,6 +68,8 @@ wire: 02 F0 06 C0 84 3D E8 07 01 01 06 D0 86 03 81 41 00
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample or actuator command is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed` or `actuator_missed`.
 
+Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes first, then `ActuatorCommand`, then everything else. A per-step stream can then only be held up by one other frame (at most 83 B, ~0.4 ms at 2 Mbaud), never by a whole burst. Before WP6 the actuator stream came last, and the 1 Hz burst (`LinkStatus`, `LoopStatus`, a `MagSample` and an `RcInput` all within ~1 ms of each whole second, ~240 B) occasionally kept the link busy for more than one control period, so one command was overwritten.
+
 ## LinkStatus (1 Hz)
 | Field | Type | Unit | Notes |
 |---|---|---|---|
@@ -135,4 +137,4 @@ Three counters together show where samples go missing, which is what FW-1 "Done 
 
 ## Open items
 - [x] PC → board direction for bench commands (FW-2 WP4). HIL (M6) and parameter upload will add IDs.
-- [x] ST-LINK V3 VCP throughput at 2 Mbaud measured (FW-2 WP5, 2026-11-16, 300 s, `logs/wp5-2mbaud`): mean 101.3 kB/s (50.6 %), worst second 108.0 kB/s (54.0 %), with `ImuSample` and `ActuatorCommand` at 988 Hz each plus GPS, mag, baro, RC, bench and status. 0 lost bytes, 0 bad frames, 0 IMU gaps, 0 board IMU misses; 2 `actuator_missed` in 296 390 commands (238 s and 239 s, the thread-mode link task running late). CPU 5.3 % busy. 2 Mbaud stays; decimation and USB CDC aren't needed until `ActuatorFeedback` streams.
+- [x] ST-LINK V3 VCP throughput at 2 Mbaud measured (FW-2 WP5, 2026-11-16, 300 s, `logs/wp5-2mbaud`): mean 101.3 kB/s (50.6 %), worst second 108.0 kB/s (54.0 %), with `ImuSample` and `ActuatorCommand` at 988 Hz each plus GPS, mag, baro, RC, bench and status. 0 lost bytes, 0 bad frames, 0 IMU gaps, 0 board IMU misses; 2 `actuator_missed` in 296 390 commands (at exactly 258.000 s and 259.000 s board time: the 1 Hz status burst with an `RcInput` frame landing in it; fixed in WP6 by sending IMU and actuator frames first, see "Send priority"). CPU 5.3 % busy. 2 Mbaud stays; decimation and USB CDC aren't needed until `ActuatorFeedback` streams.
