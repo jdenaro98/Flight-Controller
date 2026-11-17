@@ -39,6 +39,7 @@ as locked in `fsw/Cargo.lock`:
 | `embedded-hal-bus` (`async`) | 0.3.0 | `ExclusiveDevice`: SPI1 + chip select as an `SpiDevice` for the IMU driver | MIT OR Apache-2.0 |
 | `fc-hal`, `fc-drivers` | workspace | Sensor rotation type, ICM-42688-P driver (below) | MIT OR Apache-2.0 |
 | `fc-msgs`, `fc-platform`, `fc-frame` | workspace | ICD message types, the topic bus and the link frame (below) | MIT OR Apache-2.0 |
+| `toml` (build dependency, host only) | 0.9.12 | `build.rs` reads `radio.toml` (RC channel map and switch slots) | MIT OR Apache-2.0 |
 
 Including transitive dependencies, the firmware pulls in 105 crates. All of
 them are under permissive licenses: MIT, Apache-2.0, Unlicense OR MIT, and one

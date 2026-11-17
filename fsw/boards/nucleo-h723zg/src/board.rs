@@ -64,12 +64,10 @@ pub const LINK_BAUD: u32 = 2_000_000;
 /// CRSF from the ELRS receiver. 130 MHz / 420000 = 309.5, so BRR 310 and
 /// 0.16 % error, well inside the receiver's tolerance.
 pub const RC_BAUD: u32 = 420_000;
-/// ICD-005 `rc.map`: 1-based channel for roll, pitch, yaw, throttle, arm,
-/// mode, RTL. Set for EdgeTX's default AETR order (throttle on channel 3,
-/// yaw on 4), not the ICD's [1..7] default; ELRS wants the arm switch on
-/// channel 5. Change this, not the driver, if the radio's mixer differs.
-/// Moves to fc-params in M7.
-pub const RC_MAP: [u8; 7] = [1, 2, 4, 3, 5, 6, 7];
+// RC_MAP (ICD-005 `rc.map`), MODE_SLOTS and NAV_SLOTS from radio.toml
+// (build.rs). Change that file, not the driver, if the radio's channel order
+// or switch layout differs. Moves to fc-params in M7.
+include!(concat!(env!("OUT_DIR"), "/radio_config.rs"));
 /// No channels frame for this long: `RcInput.valid` goes false (FW-2 "Done
 /// when" item 4). ELRS sends channels at 50-500 Hz, so this is 5+ packets.
 pub const RC_TIMEOUT_US: u64 = 100_000;
