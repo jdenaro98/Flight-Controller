@@ -35,6 +35,7 @@ impl AttCtrl {
     }
 
     /// One step (`att_ctrl_step.m`).
+    #[allow(clippy::indexing_slicing)] // axis loops 0..3 / 0..4 over fixed-size arrays
     pub fn step(
         &mut self,
         sp: &AttitudeSetpoint,

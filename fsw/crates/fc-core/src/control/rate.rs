@@ -45,6 +45,7 @@ impl RateCtrl {
 
     /// One step (`rate_ctrl_step.m`). `alloc` is the previous step's
     /// allocation result. `dt` in s.
+    #[allow(clippy::indexing_slicing)] // axis loop 0..3 over fixed-size arrays
     pub fn step(
         &mut self,
         sp: &RateSetpoint,

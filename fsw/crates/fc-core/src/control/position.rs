@@ -50,6 +50,7 @@ impl PosCtrl {
     }
 
     /// One step (`pos_ctrl_step.m`). `dt` in s.
+    #[allow(clippy::indexing_slicing)] // axis loops 0..3 over fixed-size arrays
     pub fn step(
         &mut self,
         sp: &PositionSetpoint,
@@ -291,10 +292,10 @@ pub fn dcm_to_quat(r: &M3) -> Quat {
     let tr = r[0][0] + r[1][1] + r[2][2];
     let d = [tr, r[0][0], r[1][1], r[2][2]];
     // MATLAB max: the first index of the largest.
-    let mut k = 0;
-    for i in 1..4 {
-        if d[i] > d[k] {
-            k = i;
+    let (mut k, mut d_k) = (0, d[0]);
+    for (i, &d_i) in d.iter().enumerate().skip(1) {
+        if d_i > d_k {
+            (k, d_k) = (i, d_i);
         }
     }
     let mut q = match k {

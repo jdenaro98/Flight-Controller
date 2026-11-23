@@ -195,7 +195,7 @@ impl ModeLogic {
         let pos_ok = vel_ok && vs.pos_valid;
 
         // RC: validity, smoothed sticks, switches
-        let used: [f32; 7] = core::array::from_fn(|i| chan_val(&rc.channels, ml.rc_map[i]));
+        let used: [f32; 7] = ml.rc_map.map(|c| chan_val(&rc.channels, c));
         let rc_finite = used.iter().all(|x| x.is_finite());
         let rc_ok = rc.valid && !rc.failsafe && rc_finite;
         let mut bad = (rc.valid && !rc_finite) || !state_ok;
@@ -213,20 +213,20 @@ impl ModeLogic {
                 s.rc_seen = true;
             }
             let k = dt / (dt + 1.0 / (2.0 * PI * ml.rc_smooth_hz));
-            for i in 0..4 {
-                s.stick1[i] += k * (s.raw[i] - s.stick1[i]);
+            for (s1, &r) in s.stick1.iter_mut().zip(&s.raw) {
+                *s1 += k * (r - *s1);
             }
-            for i in 0..4 {
-                s.stick2[i] += k * (s.stick1[i] - s.stick2[i]);
+            for (s2, &s1) in s.stick2.iter_mut().zip(&s.stick1) {
+                *s2 += k * (s1 - *s2);
             }
             s.arm_sw = used[4] > 0.5;
             // Mode switch picks a mode_slots entry; a nav switch position
             // whose nav_slots entry isn't 0 overrides it.
             let mode_pos = sw_pos(used[5]);
             let nav_pos = if ml.rc_map[6] > 0 { sw_pos(used[6]) } else { 0 };
-            let mut req = ml.mode_slots[mode_pos];
-            if ml.nav_slots[nav_pos] > 0 {
-                req = ml.nav_slots[nav_pos];
+            let mut req = slot(&ml.mode_slots, mode_pos);
+            if slot(&ml.nav_slots, nav_pos) > 0 {
+                req = slot(&ml.nav_slots, nav_pos);
             }
             s.req_mode = req;
             s.sw_pos = (1 + mode_pos + 3 * nav_pos) as u8;
@@ -804,13 +804,16 @@ fn sw_pos(x: f32) -> usize {
     }
 }
 
+/// Entry `pos` (0..=2, from `sw_pos`) of a switch's slot table. `sw_pos`
+/// never returns more than 2; the fallback only keeps this panic-free.
+fn slot(slots: &[u8; 3], pos: usize) -> u8 {
+    slots.get(pos).copied().unwrap_or(slots[0])
+}
+
 /// Channel `idx` (1..16) of the RC input, 0 when not mapped.
 fn chan_val(ch: &[f32; 16], idx: u8) -> f32 {
-    if (1..=16).contains(&idx) {
-        ch[idx as usize - 1]
-    } else {
-        0.0
-    }
+    // idx 0 wraps to usize::MAX, so 0 and > 16 both give None.
+    ch.get(usize::from(idx).wrapping_sub(1)).copied().unwrap_or(0.0)
 }
 
 /// MATLAB `sign(x)*max(|x| − db, 0)/(1 − db)`.

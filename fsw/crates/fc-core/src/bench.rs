@@ -350,7 +350,10 @@ impl BenchArming {
                 self.passthrough_live = false;
                 self.event(BenchEvent::TestDone);
             } else {
-                cmd.motor[t.index] = t.value;
+                // `index` < num_motors was checked when the test started.
+                if let Some(m) = cmd.motor.get_mut(t.index) {
+                    *m = t.value;
+                }
                 return cmd;
             }
         }
@@ -359,8 +362,10 @@ impl BenchArming {
             if !core.armed {
                 return ActuatorCommand::disarmed(now_us, self.cfg.num_motors);
             }
-            let n = usize::from(self.cfg.num_motors).min(cmd.motor.len());
-            cmd.motor[..n].copy_from_slice(&core.motor[..n]);
+            let n = usize::from(self.cfg.num_motors);
+            for (m, &c) in cmd.motor.iter_mut().zip(&core.motor).take(n) {
+                *m = c;
+            }
             return cmd;
         }
 
@@ -368,7 +373,9 @@ impl BenchArming {
         if self.passthrough_live {
             self.passthrough = self.throttle * self.cfg.passthrough_max;
             let n = usize::from(self.cfg.num_motors);
-            cmd.motor[..n].fill(self.passthrough);
+            for m in cmd.motor.iter_mut().take(n) {
+                *m = self.passthrough;
+            }
         }
         cmd
     }

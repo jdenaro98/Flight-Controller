@@ -38,6 +38,18 @@ const VINS_BUF: usize = 128;
 const GPS_HIST: usize = 16;
 /// "Last seen" time stamp before the first sample.
 const NONE_US: TimeUs = u64::MAX;
+
+/// Ring-buffer slot `k` (any integer, taken modulo the buffer length, as
+/// MATLAB's `mod(k, L) + 1`). The one place the rings are indexed.
+#[allow(clippy::indexing_slicing)] // rem_euclid(L) is in 0..L
+fn ring<T, const L: usize>(buf: &[T; L], k: i64) -> &T {
+    &buf[k.rem_euclid(L as i64) as usize]
+}
+
+#[allow(clippy::indexing_slicing)] // rem_euclid(L) is in 0..L
+fn ring_mut<T, const L: usize>(buf: &mut [T; L], k: i64) -> &mut T {
+    &mut buf[k.rem_euclid(L as i64) as usize]
+}
 /// Age of an aiding sensor that has never been seen, s.
 const NEVER_S: f32 = 1e3;
 
@@ -312,6 +324,7 @@ impl Estimator {
     }
 
     /// One Mahony step (`est_attitude_update.m`).
+    #[allow(clippy::indexing_slicing)] // axis loops 0..3 / 0..4 over fixed-size arrays
     fn attitude_update(&mut self, gyro_b: V3, accel_b: V3, p: &EstParams, dt: f32) {
         let x = self;
         let g = p.g;
@@ -411,34 +424,33 @@ impl Estimator {
     ) {
         let x = self;
         let nb = VINS_BUF as i64;
-        let nh = GPS_HIST as u32;
         x.v_ins = add(x.v_ins, scale(accel_n, dt));
         x.vins_k = x.vins_k.wrapping_add(1);
         if x.vins_k.is_multiple_of(10) {
-            x.vins_buf[((x.vins_k / 10) as i64 % nb) as usize] = x.v_ins;
+            *ring_mut(&mut x.vins_buf, (x.vins_k / 10) as i64) = x.v_ins;
         }
         x.e_gps_age += dt;
         if !new_gps {
             return;
         }
         x.g_k = x.g_k.wrapping_add(1);
-        x.gv_hist[(x.g_k % nh) as usize] = gps_vel_n;
-        x.gt_hist[(x.g_k % nh) as usize] = gps_t_us;
+        *ring_mut(&mut x.gv_hist, x.g_k as i64) = gps_vel_n;
+        *ring_mut(&mut x.gt_hist, x.g_k as i64) = gps_t_us;
         let w = p.acc_ref_fixes as u32;
         if x.g_k <= w {
             return;
         }
-        let j = ((x.g_k - w) % nh) as usize;
-        let t_j = x.gt_hist[j];
-        let v_j = x.gv_hist[j];
+        let j = (x.g_k - w) as i64;
+        let t_j = *ring(&x.gt_hist, j);
+        let v_j = *ring(&x.gv_hist, j);
         let tick = (x.vins_k / 10) as i64; // newest stored 10 ms tick
         let back_k = round_half_away((imu_t_us - gps_t_us.min(imu_t_us)) as f64 * 1e-4) as i64;
         let back_j = round_half_away((imu_t_us - t_j.min(imu_t_us)) as f64 * 1e-4) as i64;
         if back_j >= nb - 1 {
             return; // window older than the buffer
         }
-        let vins_k = x.vins_buf[(tick - back_k).rem_euclid(nb) as usize];
-        let vins_j = x.vins_buf[(tick - back_j).rem_euclid(nb) as usize];
+        let vins_k = *ring(&x.vins_buf, tick - back_k);
+        let vins_j = *ring(&x.vins_buf, tick - back_j);
         let t = (gps_t_us.saturating_sub(t_j) as f64 * 1e-6) as f32;
         let g_t = [0.0, 0.0, p.g * t];
         let f_true = sub(sub(gps_vel_n, v_j), g_t);
@@ -476,6 +488,7 @@ impl Estimator {
 
     /// GPS + accel N/E with latency compensation (`est_horizontal_update.m`).
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::indexing_slicing)] // axis loops 0..2 over fixed-size arrays
     fn horizontal_update(
         &mut self,
         a_ne: [f32; 2],
@@ -509,7 +522,7 @@ impl Estimator {
                 }
                 let mut past = [x.p_ne[0], x.p_ne[1], x.v_ne[0], x.v_ne[1]];
                 if steps > 0 {
-                    past = x.buf[(x.buf_k as i64 - steps + 1).rem_euclid(n) as usize];
+                    past = *ring(&x.buf, x.buf_k as i64 - steps + 1);
                 }
                 let kp = x.gps_dt / p.hor_tau_p;
                 let kv = x.gps_dt / p.hor_tau_v;
@@ -517,8 +530,7 @@ impl Estimator {
                 let dv = [kv * (gps_v[0] - past[2]), kv * (gps_v[1] - past[3])];
                 for j in 1..=steps {
                     let age = (steps - j) as f32 * dt;
-                    let i = (x.buf_k as i64 - j + 1).rem_euclid(n) as usize;
-                    let b = &mut x.buf[i];
+                    let b = ring_mut(&mut x.buf, x.buf_k as i64 - j + 1);
                     b[0] += dp[0] + dv[0] * age;
                     b[1] += dp[1] + dv[1] * age;
                     b[2] += dv[0];
@@ -531,11 +543,12 @@ impl Estimator {
             }
         }
         x.buf_k = x.buf_k.wrapping_add(1);
-        x.buf[(x.buf_k as i64).rem_euclid(n) as usize] =
+        *ring_mut(&mut x.buf, x.buf_k as i64) =
             [x.p_ne[0], x.p_ne[1], x.v_ne[0], x.v_ne[1]];
     }
 
     /// Uncertainty, validity flags, landed detector (`est_status_update.m`).
+    #[allow(clippy::indexing_slicing)] // axis loop 0..2 over fixed-size arrays
     fn status_update(
         &mut self,
         rate_b: V3,
