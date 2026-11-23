@@ -13,7 +13,10 @@
 //! - no new command for [`STALE`] (one control period plus margin) → DShot 0
 //!   until commands come back;
 //! - a hang or a watchdog reset stops the frames altogether, which ESCs treat
-//!   as signal loss.
+//!   as signal loss;
+//! - HIL builds (M6, `hil` feature): every frame is DShot 0, whatever the
+//!   command says. The task still runs, so the DMA burst and its timing on
+//!   the IMU executor are the same as in flight.
 //!
 //! Bench motor test (WP4): while the bench gate runs one, the control task
 //! names the motor under test ([`set_test_motor`]) and every other output
@@ -131,6 +134,10 @@ pub async fn motor_task(port: MotorPort) {
                 let mut f = dshot::command_frames(&update.msg, &MOTOR_MAP, IDLE);
                 if let Some(i) = TEST_MOTOR.load(Ordering::Acquire).checked_sub(1) {
                     dshot::stop_all_but(&mut f, &MOTOR_MAP, i as usize);
+                }
+                // HIL: the plant on the PC is what this command flies.
+                if cfg!(feature = "hil") {
+                    f = stop;
                 }
                 (f, true)
             }

@@ -5,7 +5,7 @@ use crate::csv::CsvRow;
 use fc_frame::{Deframer, Error, Frame};
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
-    FlightMode, GpsFix, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample, Message,
+    FlightMode, GpsFix, HilStatus, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample, Message,
     ModeLogicStatus, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 use std::collections::BTreeMap;
@@ -202,6 +202,7 @@ impl<S: Sink> Recorder<S> {
                 }
             }
             BatteryStatus::ID => drop(self.record::<BatteryStatus>(f, pc_s)?),
+            HilStatus::ID => drop(self.record::<HilStatus>(f, pc_s)?),
             VehicleState::ID => {
                 if let Some(m) = self.record::<VehicleState>(f, pc_s)? {
                     self.last_state = Some(m);
@@ -414,6 +415,7 @@ mod tests {
         s.extend(frame(&LoopStatus::default()));
         s.extend(frame(&ActuatorCommand::default()));
         s.extend(frame(&BenchStatus::default()));
+        s.extend(frame(&HilStatus::default()));
         s.extend(frame(&VehicleState {
             q_nb: [1.0, 0.0, 0.0, 0.0],
             ..Default::default()
@@ -426,7 +428,7 @@ mod tests {
         s.extend(frame(&PosCtrlStatus::default()));
         s.extend(frame(&AllocationStatus::default()));
         r.feed(&s, 0.0).unwrap();
-        assert_eq!(r.sink.files.len(), 18);
+        assert_eq!(r.sink.files.len(), 19);
         assert!(r.last_state.is_some() && r.last_mode.is_some() && r.last_ml.is_some());
         assert!(text(&r, "state.csv").contains(",0.000,0.000,0.000"));
         assert!(text(&r, "bench.csv").contains(",Disarmed,"));

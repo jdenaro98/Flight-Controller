@@ -53,11 +53,16 @@
 
 #![no_std]
 #![no_main]
+// HIL builds (M6) leave the sensor and RC drivers unspawned; their code stays
+// compiled (and type-checked) but unused.
+#![cfg_attr(feature = "hil", allow(dead_code))]
 
 mod baro;
 mod board;
 mod control;
 mod gps;
+#[cfg(feature = "hil")]
+mod hil;
 mod imu;
 mod mag;
 mod memory;
@@ -106,27 +111,42 @@ async fn main(spawner: Spawner) {
     board::set_irq_priorities();
 
     info!("NUCLEO-H723ZG up");
+    #[cfg(feature = "hil")]
+    defmt::warn!(
+        "HIL build (M6): sensors and RC come from the PC, DShot is always 0. Not flight firmware."
+    );
 
     // Priority must be set before start(), which unmasks the vector.
     board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
+    #[cfg(not(feature = "hil"))]
     imu_spawner.spawn(unwrap!(imu::imu_task(board.imu)));
     imu_spawner.spawn(unwrap!(control::control_task(board.watchdog)));
     imu_spawner.spawn(unwrap!(motors::motor_task(board.motors)));
     spawner.spawn(unwrap!(control::heartbeat()));
 
-    spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
-    spawner.spawn(unwrap!(gps::pps_task(board.gps.pps)));
-    spawner.spawn(unwrap!(rc::rc_task(board.rc)));
+    #[cfg(not(feature = "hil"))]
+    {
+        spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
+        spawner.spawn(unwrap!(gps::pps_task(board.gps.pps)));
+        spawner.spawn(unwrap!(rc::rc_task(board.rc)));
 
-    // I2C1 is shared by the compass and the BMP388. Each device gets an
-    // I2cDevice on the one mutex.
-    let i2c1: &'static board::I2c1Bus = unwrap!(cortex_m::singleton!(
-        : board::I2c1Bus = embassy_sync::mutex::Mutex::new(board.i2c1)
-    ));
-    spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
-    spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
-    spawner.spawn(unwrap!(imu::imu_log()));
+        // I2C1 is shared by the compass and the BMP388. Each device gets an
+        // I2cDevice on the one mutex.
+        let i2c1: &'static board::I2c1Bus = unwrap!(cortex_m::singleton!(
+            : board::I2c1Bus = embassy_sync::mutex::Mutex::new(board.i2c1)
+        ));
+        spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
+        spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
+        spawner.spawn(unwrap!(imu::imu_log()));
+    }
+    // HIL: the PC is the sensors and the receiver (uplink.rs, hil.rs). The
+    // peripherals are set up by Board::new but left alone.
+    #[cfg(feature = "hil")]
+    {
+        let _ = (board.imu, board.gps, board.rc, board.i2c1);
+        spawner.spawn(unwrap!(hil::hil_status()));
+    }
     spawner.spawn(unwrap!(motors::motor_log()));
     spawner.spawn(unwrap!(imu_monitor()));
     spawner.spawn(unwrap!(loop_log()));
@@ -216,6 +236,9 @@ async fn loop_log() {
 /// would take a big share of the link for nothing a 50 Hz log doesn't show.
 /// A change of `valid` or `failsafe` is always sent at once.
 ///
+/// HIL builds (M6, ICD-007 "HIL"): no `ImuSample` echo (the PC made it),
+/// every `ActuatorCommand` (the lockstep reply), and `HilStatus`.
+///
 /// One frame is in flight at a time. IMU samples and actuator commands are
 /// served before any other frame (FW-2 WP6). If the UART is still busy when
 /// the next IMU sample or actuator command arrives, the bus keeps only the
@@ -232,6 +255,8 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut loop_status = unwrap!(BUS.loop_status.subscribe());
     let mut rc = unwrap!(BUS.rc.subscribe());
     let mut bench = unwrap!(BUS.bench.subscribe());
+    // Only `hil` builds publish it.
+    let mut hil = unwrap!(BUS.hil.subscribe());
     let mut actuator = unwrap!(BUS.actuator.subscribe());
     let mut state = unwrap!(BUS.state.subscribe());
     let mut home = unwrap!(BUS.home.subscribe());
@@ -264,7 +289,7 @@ async fn link(mut tx: UartTx<'static, Async>) {
             baro.next(),
             loop_status.next(),
             status_tick.next(),
-            select(rc.next(), bench.next()),
+            select3(rc.next(), bench.next(), hil.next()),
         );
         let core = select4(
             state.next(),
@@ -304,8 +329,10 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 continue;
             }
             Either3::First(Either::First(update)) => {
-                status.imu_missed = status.imu_missed.wrapping_add(update.missed);
-                send(&mut tx, buf, &update.msg, &mut status).await;
+                if !cfg!(feature = "hil") {
+                    status.imu_missed = status.imu_missed.wrapping_add(update.missed);
+                    send(&mut tx, buf, &update.msg, &mut status).await;
+                }
                 continue;
             }
             Either3::First(Either::Second(update)) => {
@@ -330,7 +357,7 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 };
                 send(&mut tx, buf, &msg, &mut status).await;
             }
-            Either6::Sixth(Either::First(update)) => {
+            Either6::Sixth(Either3::First(update)) => {
                 let m = update.msg;
                 let due = rc_sent.is_none_or(|(t, valid, failsafe)| {
                     Instant::now() - t >= RC_LINK_PERIOD
@@ -342,7 +369,10 @@ async fn link(mut tx: UartTx<'static, Async>) {
                     send(&mut tx, buf, &m, &mut status).await;
                 }
             }
-            Either6::Sixth(Either::Second(update)) => {
+            Either6::Sixth(Either3::Second(update)) => {
+                send(&mut tx, buf, &update.msg, &mut status).await;
+            }
+            Either6::Sixth(Either3::Third(update)) => {
                 send(&mut tx, buf, &update.msg, &mut status).await;
             }
         }
@@ -442,7 +472,12 @@ fn euler_deg(q: &[f32; 4]) -> (f32, f32, f32) {
 /// link, and every command at ~978 Hz would put the worst case at ~72 % of
 /// 2 Mbaud, over the 65 % limit (ICD-007 "Link budget"). 4 (~250 Hz) is the
 /// fallback if the link has to go back to 921600 baud.
+#[cfg(not(feature = "hil"))]
 const ACTUATOR_LINK_DIV: u32 = 2;
+/// HIL: every command is a lockstep reply; with no `ImuSample` echo the link
+/// has room (ICD-007 "HIL", 45 %).
+#[cfg(feature = "hil")]
+const ACTUATOR_LINK_DIV: u32 = 1;
 
 /// Shortest time between `RcInput` frames on the link (50 Hz).
 const RC_LINK_PERIOD: Duration = Duration::from_millis(20);
@@ -494,6 +529,15 @@ async fn cpu_load() {
 
 #[embassy_executor::task]
 async fn blink(mut leds: Leds) {
+    // HIL: red alone, fast, so a HIL board is never mistaken for a flight one.
+    #[cfg(feature = "hil")]
+    loop {
+        leds.red.set_high();
+        Timer::after_millis(100).await;
+        leds.red.set_low();
+        Timer::after_millis(100).await;
+    }
+    #[cfg(not(feature = "hil"))]
     loop {
         for led in [&mut leds.green, &mut leds.yellow, &mut leds.red] {
             led.set_high();

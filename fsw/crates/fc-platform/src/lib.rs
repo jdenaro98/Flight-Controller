@@ -39,7 +39,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
-    FlightMode, GpsFix, HomePosition, ImuSample, LoopStatus, MagSample, ModeLogicStatus,
+    FlightMode, GpsFix, HilStatus, HomePosition, ImuSample, LoopStatus, MagSample, ModeLogicStatus,
     PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 
@@ -163,6 +163,8 @@ pub mod slots {
     pub const ACTUATOR: usize = 3;
     pub const LOOP_STATUS: usize = 2;
     pub const BENCH: usize = 2;
+    /// HIL session state (M6): the link, plus one logger.
+    pub const HIL: usize = 2;
     /// Flight-core telemetry (FW-3 WP8): the link, plus one logger.
     pub const CORE: usize = 2;
 }
@@ -180,6 +182,8 @@ pub struct Bus {
     pub loop_status: Topic<LoopStatus, { slots::LOOP_STATUS }>,
     /// Bench arming gate (FW-2 WP4).
     pub bench: Topic<BenchStatus, { slots::BENCH }>,
+    /// HIL session state (M6), only published by `hil` builds.
+    pub hil: Topic<HilStatus, { slots::HIL }>,
     // Flight-core outputs (FW-3 WP8), published by the control task at the
     // rates in `fc_core::telemetry`.
     pub state: Topic<VehicleState, { slots::CORE }>,
@@ -204,6 +208,7 @@ impl Bus {
             actuator: Topic::new(),
             loop_status: Topic::new(),
             bench: Topic::new(),
+            hil: Topic::new(),
             state: Topic::new(),
             home: Topic::new(),
             mode: Topic::new(),

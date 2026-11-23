@@ -48,6 +48,17 @@
 //! executor, therefore ends in a reset, and a reset leaves the motor pins
 //! idle (no DShot frames, so the ESCs stop). The IWDG keeps running while a
 //! debugger halts the core: hitting a breakpoint resets the board.
+//!
+//! HIL builds (M6, `hil` feature, ICD-007 "HIL"): the samples come from the
+//! PC (`uplink.rs` → bus), and the core and the gate run on their sim time:
+//! "now" for a step is its `ImuSample.t_us`, uplink commands are stamped with
+//! it, and only slow-sensor messages no newer than it are taken (the bus
+//! still holds the last session's until the sim sends new ones). A session
+//! start (`hil::Control`) rebuilds the core, the gate and the telemetry
+//! decimation from scratch. The 5 ms IMU timeout only keeps the loop (and so
+//! the watchdog feed) going; the motors-off timeout is `hil::HIL_TIMEOUT`
+//! of board time. There is no INT1 edge, so the edge latency isn't measured;
+//! `hil::command_out` measures frame in → command out instead.
 
 use crate::timing;
 use crate::BUS;
@@ -125,20 +136,38 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     let mut next_status = Instant::now() + Duration::from_secs(1);
     let mut next_bench = Instant::now();
     wdg.unleash();
+    #[cfg(not(feature = "hil"))]
     let mut imu_seen = false;
+    #[cfg(feature = "hil")]
+    let mut hil = HilState::new();
 
     loop {
-        match with_timeout(IMU_TIMEOUT, imu.next()).await {
+        let next = with_timeout(IMU_TIMEOUT, imu.next()).await;
+        #[cfg(feature = "hil")]
+        hil.apply_control(&mut core, &mut bench, &mut telemetry, &mut overran);
+        match next {
             Ok(update) => {
-                imu_seen = true;
+                #[cfg(not(feature = "hil"))]
+                {
+                    imu_seen = true;
+                }
                 let wake = timing::now();
+                #[cfg(not(feature = "hil"))]
                 let (_, edge) = timing::imu_edge();
+                #[cfg(not(feature = "hil"))]
                 let now_us = Instant::now().as_micros();
-                while let Ok((cmd, t_us)) = crate::uplink::COMMANDS.try_receive() {
-                    bench.link(cmd, t_us);
+                #[cfg(feature = "hil")]
+                let now_us = hil.step(update.msg.t_us);
+                while let Ok((cmd, _t_us)) = crate::uplink::COMMANDS.try_receive() {
+                    #[cfg(not(feature = "hil"))]
+                    bench.link(cmd, _t_us);
+                    #[cfg(feature = "hil")]
+                    bench.link(cmd, now_us);
                 }
                 let rc = BUS.rc.latest();
-                take_inputs(&mut core, rc);
+                #[cfg(feature = "hil")]
+                let rc = rc.filter(|r| r.t_us <= now_us);
+                take_inputs(&mut core, rc, now_us);
                 let mut last = wake;
                 let (core_cmd, info) = core.step(&update.msg, |stage| {
                     let t = timing::now();
@@ -151,7 +180,13 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 BUS.actuator.publish(cmd);
                 let done = timing::now();
                 crate::motors::command_published(done);
+                #[cfg(not(feature = "hil"))]
                 let latency = Some(done.wrapping_sub(edge)).filter(|&l| l < MAX_LATENCY_CYCLES);
+                #[cfg(feature = "hil")]
+                let latency = {
+                    crate::hil::command_out(done);
+                    None
+                };
                 overran = mon.step(
                     done.wrapping_sub(wake),
                     latency,
@@ -161,6 +196,18 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 let due = telemetry.due(info.step, update.msg.t_us, core.outputs());
                 publish_telemetry(due, core.outputs());
             }
+            #[cfg(feature = "hil")]
+            Err(_) => {
+                if let Some(sim_us) = hil.timed_out(Instant::now()) {
+                    let _ = core.imu_timeout(sim_us);
+                    crate::motors::set_test_motor(None);
+                    BUS.actuator.publish(bench.imu_timeout(sim_us));
+                    crate::motors::command_published(timing::now());
+                    crate::hil::timeout();
+                    mon.imu_timeout();
+                }
+            }
+            #[cfg(not(feature = "hil"))]
             Err(_) => {
                 let now_us = Instant::now().as_micros();
                 let _ = core.imu_timeout(now_us);
@@ -190,22 +237,100 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
 
 /// The newest slow-sensor, RC and battery messages into the core's inputs.
 /// Before a topic's first message the input keeps its default (invalid).
-fn take_inputs(core: &mut ControlLoop, rc: Option<fc_msgs::RcInput>) {
+/// HIL builds take only messages no newer than `now_us` (sim time): after a
+/// session start the bus still holds the previous session's last messages,
+/// stamped later than the new session's first steps.
+fn take_inputs(core: &mut ControlLoop, rc: Option<fc_msgs::RcInput>, now_us: u64) {
+    let fresh = |t_us: u64| !cfg!(feature = "hil") || t_us <= now_us;
     let i = &mut core.inputs;
-    if let Some(m) = BUS.mag.latest() {
+    if let Some(m) = BUS.mag.latest().filter(|m| fresh(m.t_us)) {
         i.mag = m;
     }
-    if let Some(b) = BUS.baro.latest() {
+    if let Some(b) = BUS.baro.latest().filter(|b| fresh(b.t_us)) {
         i.baro = b;
     }
-    if let Some(g) = BUS.gps.latest() {
+    if let Some(g) = BUS.gps.latest().filter(|g| fresh(g.t_us)) {
         i.gps = g;
     }
     if let Some(r) = rc {
         i.rc = r;
     }
-    if let Some(b) = BUS.battery.latest() {
+    if let Some(b) = BUS.battery.latest().filter(|b| fresh(b.t_us)) {
         i.battery = b;
+    }
+}
+
+/// HIL session bookkeeping in the control task (`hil` builds).
+#[cfg(feature = "hil")]
+struct HilState {
+    /// Sim time of the newest sample.
+    sim_us: u64,
+    /// Board time of the newest sample (or of the session start).
+    last_sample: Instant,
+    /// A timeout already fired for this silence.
+    timed_out: bool,
+}
+
+#[cfg(feature = "hil")]
+impl HilState {
+    fn new() -> Self {
+        Self {
+            sim_us: 0,
+            last_sample: Instant::now(),
+            timed_out: false,
+        }
+    }
+
+    /// Apply session starts and stops from the uplink. A start rebuilds the
+    /// core, the gate and the telemetry decimation (boot state); a stop
+    /// commands the motors off.
+    fn apply_control(
+        &mut self,
+        core: &mut ControlLoop,
+        bench: &mut BenchArming,
+        telemetry: &mut Telemetry,
+        overran: &mut bool,
+    ) {
+        while let Ok(c) = crate::hil::CONTROL.try_receive() {
+            match c {
+                crate::hil::Control::Start => {
+                    *core = unwrap!(ControlLoop::with_params(core_params()).ok());
+                    *bench =
+                        BenchArming::new(BenchConfig::new(&crate::board::RC_MAP, NUM_MOTORS));
+                    *telemetry = Telemetry::new();
+                    *overran = false;
+                    *self = Self::new();
+                }
+                crate::hil::Control::Stop => {
+                    crate::motors::set_test_motor(None);
+                    BUS.actuator.publish(fc_msgs::ActuatorCommand::disarmed(
+                        self.sim_us,
+                        NUM_MOTORS,
+                    ));
+                    crate::motors::command_published(timing::now());
+                }
+            }
+        }
+    }
+
+    /// A sample arrived: returns "now" for this step (its sim time).
+    fn step(&mut self, sim_us: u64) -> u64 {
+        self.sim_us = sim_us;
+        self.last_sample = Instant::now();
+        self.timed_out = false;
+        sim_us
+    }
+
+    /// No sample for `hil::HIL_TIMEOUT` during a session: the sim time to
+    /// stamp the motors-off command with, once per silence.
+    fn timed_out(&mut self, now: Instant) -> Option<u64> {
+        let late = now - self.last_sample >= crate::hil::HIL_TIMEOUT;
+        if crate::hil::running() && late && !self.timed_out {
+            self.timed_out = true;
+            Some(self.sim_us)
+        } else {
+            None
+        }
     }
 }
 
