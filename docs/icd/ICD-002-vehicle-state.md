@@ -1,7 +1,7 @@
 # ICD-002 Vehicle State
 
 Status: draft v0.1
-Producer: `fsw_estimator` (estimated) / `plant_6dof` (truth, sim only)
+Producer: `fsw_estimator` (estimated; Rust `fc_core::estimator` on the target and in SIL) / `plant_6dof` (truth, sim only)
 Consumer: all controllers, `fsw_mode_logic`, telemetry, logger
 
 The same `VehicleState` bus is produced by the plant (truth) and the estimator. A variant in `harness_closed_loop` (`use_truth`, block `fsw_mil/state_source`) picks which one feeds mode logic and the controllers, so M2 (truth) and M3 (estimated) differ by one switch.
@@ -36,6 +36,8 @@ Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_upd
 
 Rust: `fc_msgs::VehicleState`, link/log ID 0x20 (FW-3). Estimator port: `fc_core::estimator`.
 
+Verified (FW-3, M5): the port reproduces the `fsw_estimator` vectors (`hover`, `aggressive`) to single precision, flags exact. The vertical channel is compared to 1e-3 because the baro altitude is hypersensitive to 1 ulp of `powf` (MATLAB single `^`, libm `powf` and f64 `pow` all differ). On the target it runs every IMU sample (~978 Hz) with the measured `dt` (ICD-003 "Rust scheduling") and goes out on the link at ~98 Hz (`fc-link` `state.csv`). Bench 2026-11-22 (`docs/timing-fw3.md`): roll, pitch and yaw follow the board with the right signs, and roll and pitch settle within ±3° when flat.
+
 ## HomePosition (on arming / on demand)
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
@@ -57,4 +59,5 @@ Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N`
 ## Open items
 - [ ] Decide whether wind estimate lives here or in a separate message.
 - [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target. The stage-1 complementary estimator runs entirely at 1 kHz, so one 1 kHz VehicleState is enough for now; revisit with the EKF (stage 2).
+- [ ] The target runs with `est.home_source` = 1 (home from the `est.home_*` parameters, the sim default): the board's `core_params()` doesn't override it. Switch it to 0 (first good 3D fix) before position is used outdoors (M8).
 - [x] VehicleState is single everywhere, including `plant_6dof`'s truth copy, so the truth/estimate switch is a plain switch.

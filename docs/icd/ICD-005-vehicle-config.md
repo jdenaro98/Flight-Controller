@@ -26,7 +26,7 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | 4 | `ROT_ROLL_180` | 10 | `ROT_PITCH_90` |
 | 5 | `ROT_ROLL_180_YAW_90` | 11 | `ROT_PITCH_270` |
 
-NUCLEO-H723ZG bench setup (2026-11-03): `board.imu_rot = ROT_ROLL_180` (breakout flat, chip face up, X arrow forward), `board.rot_b_brd = ROT_NONE`; constants in `fsw/boards/nucleo-h723zg/src/board.rs` until parameters exist (M7).
+NUCLEO-H723ZG bench setup (2026-11-03): `board.imu_rot = ROT_ROLL_180` (breakout flat, chip face up, X arrow forward), `board.rot_b_brd = ROT_NONE`; constants in `fsw/boards/nucleo-h723zg/src/board.rs` until parameters exist (M7). Bench-checked 2026-11-22 (FW-3 WP8): with the chip face up, attitude signs are right and flat reads ±3°; held chip face down it reads inverted (roll ≈ 175°), as it should.
 
 ## FRAME (geometry and mass)
 | Param | Type | Unit | Example (5" quad-X) | Notes |
@@ -182,6 +182,9 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `tau_min`, `tau_max`, `td_max`, `fit_err_max` | 5 ms, 300 ms, 20 ms, 0.15 | Fit checks |
 | `use_d`, `fc_hz`, `pm_target`, `pm_min`, `gm_min_db`, `ki_ratio`, `gain_ratio` | [1, 1, 0], 15 Hz, 54°, 50°, 8 dB, [30, 30, 14], 5 | Gain design |
 | `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
+
+## Rust (FW-3)
+`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default until parameter storage (M7).
 
 ## Rules
 - The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed: `fsw_autotune` publishes `RateGains`, and the parameter store commits them at disarm while `valid`.
