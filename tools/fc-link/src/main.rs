@@ -12,6 +12,8 @@
 //! fc-link --props-off              # also let the board arm (RC throttle passthrough)
 //! fc-link motor-test               # motors 1-4, Enter for each, 10 % for 3 s
 //! fc-link motor-test -m 3 -v 0.12  # motor 3 only, 12 %
+//! fc-link rtt                      # link round trip vs the link_rtt example (M6 WP0)
+//! fc-link rtt --rate 1000          # 1 kHz stream instead of lockstep
 //! ```
 //!
 //! Bench arming (FW-2 WP4): with `--props-off` or `motor-test` the tool also
@@ -22,6 +24,7 @@
 mod bench;
 mod csv;
 mod record;
+mod rtt;
 
 use clap::{Parser, Subcommand};
 use record::{DirSink, Recorder, Stats};
@@ -89,6 +92,25 @@ enum Cmd {
         #[arg(long, short, default_value_t = 3.0)]
         seconds: f32,
     },
+    /// Link round trip (M6 WP0) against the board's `link_rtt` example
+    /// (`cargo run --release --example link_rtt`). Not for the main firmware.
+    Rtt {
+        /// Requests per second; 0 = lockstep (next request when the reply arrives).
+        #[arg(long, short, default_value_t = 0)]
+        rate: u32,
+        /// Request size in bytes, delimiter included. 61 = worst-case `ImuSample`.
+        #[arg(long, default_value_t = 61)]
+        size: usize,
+        /// Reply size in bytes, delimiter included. 50 = worst-case `ActuatorCommand`.
+        #[arg(long, default_value_t = 50)]
+        reply: usize,
+        /// Length of the run.
+        #[arg(long, short, default_value_t = 30.0)]
+        seconds: f64,
+        /// Write every round trip (seq, sent_us, rtt_us) to this CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -97,6 +119,28 @@ fn main() -> Result<()> {
     let args = Args::parse();
     if args.list {
         return list_ports();
+    }
+    if let Some(Cmd::Rtt {
+        rate,
+        size,
+        reply,
+        seconds,
+        csv,
+    }) = &args.cmd
+    {
+        let port = match &args.port {
+            Some(p) => p.clone(),
+            None => find_stlink()?,
+        };
+        return rtt::run(&rtt::Options {
+            port,
+            baud: args.baud,
+            rate: *rate,
+            size: *size,
+            reply: *reply,
+            seconds: *seconds,
+            csv: csv.clone(),
+        });
     }
 
     let out = args.out.clone().unwrap_or_else(|| {
@@ -124,7 +168,7 @@ fn main() -> Result<()> {
                 duration: Duration::from_secs_f32(*seconds),
             })
         }
-        None => None,
+        Some(Cmd::Rtt { .. }) | None => None,
     };
     if args.replay.is_some() && plan.is_some() {
         return Err("motor-test needs a board, not --replay".into());

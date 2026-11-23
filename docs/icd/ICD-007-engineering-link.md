@@ -56,6 +56,19 @@ Without halving the actuator stream the worst case would be ~76 %. `AllocLog` (8
 
 At the old 921600 baud the same stream is 131 %, and 90 % with the actuator command decimated to 250 Hz, so the baud went up instead (WP5 options, in order: 2 Mbaud, decimate, USB CDC). `ActuatorFeedback` (56 B, bidirectional DShot, not sent yet) would add 28 % at 1 kHz: decimate it, or move to USB CDC (M6), when it lands. The fallback if the ST-LINK can't carry 2 Mbaud cleanly is `ACTUATOR_LINK_DIV = 4` in `main.rs` and 921600 on both ends.
 
+## Round trip (M6 WP0)
+Measured 2026-11-23 on the ST-LINK V3 VCP at 2 Mbaud, macOS, with `fc-link rtt` against the board's `link_rtt` example (an echo on USART3 that answers as soon as a request's delimiter arrives; no topic bus or control step). Requests and replies are the worst-case HIL frames: 61 B (`ImuSample`) up, 50 B (`ActuatorCommand`) down. 30 s per run, logs in `tools/fc-link/logs/m6-wp0/`.
+
+| Mode | Replies | Lost / bad | min | p50 | p90 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|---|---|
+| Lockstep (next request on reply) | 39 221 | 0 / 0 | 674 µs | 748 µs | 786 µs | 886 µs | 1.65 ms | 25.1 ms |
+| Stream, 1 kHz | 30 000 | 0 / 0 | 650 µs | 799 µs | 860 µs | 931 µs | 8.7 ms | 20.1 ms |
+| Lockstep, 20 B up / 12 B down (10 s) | 27 140 | 0 / 0 | 223 µs | 371 µs | 394 µs | 508 µs | 1.06 ms | 8.9 ms |
+
+- Lockstep reaches 1 307 steps/s (1.31× real time at 1 kHz) on the transport alone. Of the 748 µs median, ~555 µs is the bytes on the wire at 2 Mbaud (111 B × 5 µs); the rest is USB and the OS. Smaller frames scale it down (2.7× real time at 32 B).
+- In the 1 kHz stream 0.84 % of replies took longer than 1 ms, with a tail to 20 ms that has no lost bytes behind it: macOS scheduling, not the link.
+- Decision (FW-4 question 2): lockstep HIL stays on the ST-LINK VCP. Native USB CDC (12 Mbit/s, less wire time) is only worth it if WP7's real-time paced run needs the margin.
+
 `fc-link` measures the real load every second (`link ... kB/s ... %`) and prints the mean and the worst second at the end; `LinkStatus.bytes_sent` against the bytes it received gives "lost bytes" between the UART and the PC.
 
 Example, the `LinkStatus { t_us: 1000000, frames_sent: 1000, imu_missed: 0, tx_errors: 0, actuator_missed: 0, bytes_sent: 50000 }` frame:
@@ -154,4 +167,5 @@ Three counters together show where samples go missing, which is what FW-1 "Done 
 
 ## Open items
 - [x] PC → board direction for bench commands (FW-2 WP4). HIL (M6) and parameter upload will add IDs.
+- [x] Round trip for lockstep HIL measured (M6 WP0, 2026-11-23, "Round trip" above): p50 748 µs with worst-case frames, 1.31× real time; HIL stays on the VCP.
 - [x] ST-LINK V3 VCP throughput at 2 Mbaud measured (FW-2 WP5, 2026-11-16, 300 s, `logs/wp5-2mbaud`): mean 101.3 kB/s (50.6 %), worst second 108.0 kB/s (54.0 %), with `ImuSample` and `ActuatorCommand` at 988 Hz each plus GPS, mag, baro, RC, bench and status. 0 lost bytes, 0 bad frames, 0 IMU gaps, 0 board IMU misses; 2 `actuator_missed` in 296 390 commands (at exactly 258.000 s and 259.000 s board time: the 1 Hz status burst with an `RcInput` frame landing in it; fixed in WP6 by sending IMU and actuator frames first, see "Send priority"). CPU 5.3 % busy. 2 Mbaud stays; decimation and USB CDC aren't needed until `ActuatorFeedback` streams.
