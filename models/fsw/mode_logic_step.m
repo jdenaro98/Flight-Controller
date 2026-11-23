@@ -26,7 +26,8 @@ function [s, mode, pos_sp, att_sp, rate_sp, status] = mode_logic_step(s, rc, vs,
 %
 %   Each step: RC and battery in; arming (switch rising edge, all checks
 %   passing) and disarming (switch low, or landed for a while); failsafes
-%   (RC loss, battery, geofence; they hold until the mode switch moves);
+%   (RC loss, battery, geofence; they hold until the pilot moves the mode
+%   or nav switch);
 %   the active mode (the requested one, degraded to what the estimator
 %   supports); its setpoints; the land detector; the hover-thrust
 %   estimate.
@@ -83,16 +84,19 @@ if rcOk
     s.stick1 = s.stick1 + k*(s.raw - s.stick1);
     s.stick2 = s.stick2 + k*(s.stick1 - s.stick2);
     s.arm_sw = used(5) > c(0.5);
-    req = ml.mode_slots(2);
-    if used(6) < c(-1/3)
-        req = ml.mode_slots(1);
-    elseif used(6) > c(1/3)
-        req = ml.mode_slots(3);
+    % Mode switch picks a mode_slots entry; a nav switch position whose
+    % nav_slots entry isn't 0 overrides it.
+    modePos = swPos(used(6));
+    navPos = uint8(1);
+    if ml.rc_map(7) > 0
+        navPos = swPos(used(7));
     end
-    if ml.rc_map(7) > 0 && used(7) > c(0.5)
-        req = RTL;
+    req = ml.mode_slots(modePos);
+    if ml.nav_slots(navPos) > 0
+        req = ml.nav_slots(navPos);
     end
     s.req_mode = req;
+    s.sw_pos = modePos + 3*(navPos - 1);
 else
     s.rc_bad_s = min(s.rc_bad_s + dt, c(1e3));
 end
@@ -188,8 +192,8 @@ if s.armed && ~s.landed
         s.fs_mode = FAILSAFE;
     end
 end
-if s.fs_active && rcOk && s.req_mode ~= s.fs_req
-    s.fs_active = false;              % the pilot moved the mode switch: theirs again
+if s.fs_active && rcOk && s.sw_pos ~= s.fs_sw
+    s.fs_active = false;              % the pilot moved a switch: theirs again
     s.fs_reason = uint8(0);
 end
 
@@ -577,7 +581,7 @@ function s = startFailsafe(s, m, reason)
 % outrank RTL). An RC loss always becomes the reason.
 sev = @(x) double(x == uint8(5)) + 2*double(x == uint8(6) || x == uint8(7));
 if ~s.fs_active
-    s.fs_req = s.req_mode;
+    s.fs_sw = s.sw_pos;
     s.fs_mode = m;
     s.fs_reason = reason;
 elseif sev(m) > sev(s.fs_mode)
@@ -587,6 +591,16 @@ if reason == uint8(1)
     s.fs_reason = reason;
 end
 s.fs_active = true;
+end
+
+function k = swPos(x)
+% 3-position switch: 1 low (< -1/3), 2 mid, 3 high (> 1/3).
+k = uint8(2);
+if x < -1/3
+    k = uint8(1);
+elseif x > 1/3
+    k = uint8(3);
+end
 end
 
 function x = chanVal(ch, idx)

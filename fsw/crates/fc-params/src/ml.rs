@@ -13,10 +13,13 @@ const fn deg(d: f64) -> f32 {
 pub struct MlParams {
     // RC
     /// 1-based channel for roll, pitch, yaw, throttle, arm switch, mode
-    /// switch, RTL switch; 0 = not used (only the RTL switch may be unused).
+    /// switch, nav switch; 0 = not used (only the nav switch may be unused).
     pub rc_map: [u8; 7],
     /// Mode for each position of the 3-position mode switch (low, mid, high).
     pub mode_slots: [u8; 3],
+    /// Nav switch (low, mid, high): 0 = the mode switch decides, else a mode
+    /// that overrides it.
+    pub nav_slots: [u8; 3],
     pub rc_deadband: f32,
     /// Stick smoothing corner (two first-order stages), Hz.
     pub rc_smooth_hz: f32,
@@ -97,6 +100,7 @@ impl MlParams {
     pub const DEFAULT: MlParams = MlParams {
         rc_map: [1, 2, 3, 4, 5, 6, 7],
         mode_slots: [2, 3, 4],
+        nav_slots: [0, 4, 5],
         rc_deadband: 0.02,
         rc_smooth_hz: 25.0,
         acro_rate_max: [deg(600.0), deg(600.0), deg(400.0)],

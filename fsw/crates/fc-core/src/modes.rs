@@ -57,6 +57,9 @@ pub struct ModeLogic {
     pub arm_sw_low_seen: bool,
     pub req_mode: u8,
     pub req_prev: u8,
+    /// Switch positions, mode + 3·(nav − 1) with each 1..3 (1..9); 0 until
+    /// RC arrives.
+    pub sw_pos: u8,
 
     // Arming, active mode, failsafe
     pub armed: bool,
@@ -65,7 +68,8 @@ pub struct ModeLogic {
     pub fs_active: bool,
     pub fs_mode: u8,
     pub fs_reason: u8,
-    pub fs_req: u8,
+    /// `sw_pos` when the failsafe started.
+    pub fs_sw: u8,
     pub low_latched: bool,
     pub crit_latched: bool,
 
@@ -111,13 +115,14 @@ impl ModeLogic {
             arm_sw_low_seen: false,
             req_mode: ANGLE,
             req_prev: ANGLE,
+            sw_pos: 0,
             armed: false,
             mode: DISARMED,
             armed_s: 0.0,
             fs_active: false,
             fs_mode: 0,
             fs_reason: 0,
-            fs_req: 0,
+            fs_sw: 0,
             low_latched: false,
             crit_latched: false,
             batt_seen: false,
@@ -215,16 +220,16 @@ impl ModeLogic {
                 s.stick2[i] += k * (s.stick1[i] - s.stick2[i]);
             }
             s.arm_sw = used[4] > 0.5;
-            let mut req = ml.mode_slots[1];
-            if used[5] < -1.0 / 3.0 {
-                req = ml.mode_slots[0];
-            } else if used[5] > 1.0 / 3.0 {
-                req = ml.mode_slots[2];
-            }
-            if ml.rc_map[6] > 0 && used[6] > 0.5 {
-                req = RTL;
+            // Mode switch picks a mode_slots entry; a nav switch position
+            // whose nav_slots entry isn't 0 overrides it.
+            let mode_pos = sw_pos(used[5]);
+            let nav_pos = if ml.rc_map[6] > 0 { sw_pos(used[6]) } else { 0 };
+            let mut req = ml.mode_slots[mode_pos];
+            if ml.nav_slots[nav_pos] > 0 {
+                req = ml.nav_slots[nav_pos];
             }
             s.req_mode = req;
+            s.sw_pos = (1 + mode_pos + 3 * nav_pos) as u8;
         } else {
             s.rc_bad_s = (s.rc_bad_s + dt).min(1e3);
         }
@@ -336,8 +341,8 @@ impl ModeLogic {
                 s.fs_mode = FAILSAFE;
             }
         }
-        if s.fs_active && rc_ok && s.req_mode != s.fs_req {
-            s.fs_active = false; // the pilot moved the mode switch
+        if s.fs_active && rc_ok && s.sw_pos != s.fs_sw {
+            s.fs_active = false; // the pilot moved a switch
             s.fs_reason = 0;
         }
 
@@ -748,7 +753,7 @@ impl ModeLogic {
     fn start_failsafe(&mut self, m: u8, reason: u8) {
         let sev = |x: u8| (x == RTL) as u8 + 2 * (x == LAND || x == FAILSAFE) as u8;
         if !self.fs_active {
-            self.fs_req = self.req_mode;
+            self.fs_sw = self.sw_pos;
             self.fs_mode = m;
             self.fs_reason = reason;
         } else if sev(m) > sev(self.fs_mode) {
@@ -786,6 +791,17 @@ fn degrade(req: u8, att_ok: bool, alt_ok: bool, pos_ok: bool) -> (u8, bool) {
         || ((req == POS_HOLD || req == RTL) && !pos_ok)
         || ((req == ALT_HOLD || req == AUTOTUNE) && !alt_ok);
     (eff, degraded)
+}
+
+/// 3-position switch as a 0-based slot index: 0 low (< −1/3), 1 mid, 2 high (> 1/3).
+fn sw_pos(x: f32) -> usize {
+    if x < -1.0 / 3.0 {
+        0
+    } else if x > 1.0 / 3.0 {
+        2
+    } else {
+        1
+    }
 }
 
 /// Channel `idx` (1..16) of the RC input, 0 when not mapped.
@@ -848,5 +864,62 @@ fn f(b: bool) -> f32 {
         1.0
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mode the switches request, disarmed, for mode/nav switch values.
+    fn requested(ml: &MlParams, mode_sw: f32, nav_sw: f32) -> u8 {
+        let mut s = ModeLogic::new(ml);
+        let mut rc = RcInput {
+            valid: true,
+            ..Default::default()
+        };
+        rc.channels[4] = -1.0; // arm switch low
+        rc.channels[ml.rc_map[5] as usize - 1] = mode_sw;
+        if ml.rc_map[6] > 0 {
+            rc.channels[ml.rc_map[6] as usize - 1] = nav_sw;
+        }
+        let vs = VehicleState {
+            q_nb: [1.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let out = s.step(
+            &rc,
+            &vs,
+            &BatteryStatus::default(),
+            &TorqueThrustDemand::default(),
+            ml,
+            ml.dt,
+        );
+        out.status.mode_requested
+    }
+
+    #[test]
+    fn nav_switch_overrides_mode_switch() {
+        // Justin's layout (test_fsw_mode_logic t05): mode switch low/mid
+        // ANGLE, high ACRO; nav low = the mode switch, mid POS_HOLD, high RTL.
+        let mut ml = MlParams::DEFAULT;
+        ml.mode_slots = [ANGLE, ANGLE, ACRO];
+        ml.nav_slots = [0, POS_HOLD, RTL];
+        let want = [[ANGLE, ANGLE, ACRO], [POS_HOLD; 3], [RTL; 3]];
+        for (i, nav) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+            for (j, mode) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+                assert_eq!(
+                    requested(&ml, mode, nav),
+                    want[i][j],
+                    "nav {nav} mode {mode}"
+                );
+            }
+        }
+        // Thresholds at ±1/3.
+        assert_eq!(requested(&ml, 0.34, -0.34), ACRO);
+        assert_eq!(requested(&ml, -0.34, 0.34), RTL);
+        // Nav switch unmapped: its channel does nothing.
+        ml.rc_map[6] = 0;
+        assert_eq!(requested(&ml, 1.0, 1.0), ACRO);
     }
 }

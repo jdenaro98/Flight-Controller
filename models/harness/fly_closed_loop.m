@@ -11,6 +11,10 @@ function r = fly_closed_loop(cfg, mission)
 %   at_gains, at_status,
 %   imu, mag, baro, gps, rc, battery (the FSW's ICD-001 inputs at its own
 %   rates). Plus r.cfg, r.mission, r.wall_s.
+%
+%   cfg.fsw_host == 2 flies the Rust flight core (SIL): build it first with
+%   `cargo build --release -p sil` in fsw/. r then has truth, cmd, fm and
+%   the ICD-001 inputs only (the core's internals aren't logged).
 mdl = 'harness_closed_loop';
 modelsDir = fileparts(fileparts(mfilename('fullpath')));
 if ~bdIsLoaded(mdl)
@@ -25,6 +29,9 @@ for f = fieldnames(cfg).'
     in = in.setVariable(f{1}, cfg.(f{1}));
 end
 in = in.setExternalInput(ds);
+if cfg.fsw_host == 2
+    [in, cleanup] = silSetup(in, cfg, modelsDir); %#ok<ASGLU> restores FC_SIL_PARAMS
+end
 in = in.setModelParameter('StopTime', num2str(mission.T, 17));
 wall = tic;
 so = sim(in);
@@ -41,7 +48,10 @@ names = {'fm', 'flight_mode'; 'st', 'ml_status'; 'ml_pos', 'ml_pos_sp'; 'att_sp'
          'at_gains', 'at_gains'; 'at_status', 'at_status'
          'imu', 'imu_1k'; 'mag', 'mag_1k'; 'baro', 'baro_1k'; 'gps', 'gps_1k'
          'rc', 'rc_500'; 'battery', 'battery_500'};
-if cfg.fsw_host == 1
+if cfg.fsw_host == 2
+    names = names(ismember(names(:, 1), {'fm', 'imu', 'mag', 'baro', 'gps', 'rc', 'battery'}), :);
+end
+if cfg.fsw_host <= 2
     for k = 1:size(names, 1)
         r.(names{k, 1}) = busToStruct(so.logsout.get(names{k, 2}).Values);
     end
@@ -54,6 +64,42 @@ r.truth.on_ground = interp1(r.truth.t, double(r.truth.on_ground), r.t, 'previous
 r.truth.t = r.t;
 r.cfg = cfg;
 r.mission = mission;
+end
+
+function [in, cleanup] = silSetup(in, cfg, modelsDir)
+% fsw_sil: write the flight software's parameter sets where the Rust core
+% reads them (FC_SIL_PARAMS) and point the model's custom code at the Rust
+% library (cargo build --release -p sil, in fsw/) and the glue in sil/.
+repoDir = fileparts(modelsDir);
+lib = fullfile(repoDir, 'fsw', 'target', 'release', 'libfc_sil.a');
+if ~isfile(lib)
+    error('fly_closed_loop:sil', ['%s is missing: build it with\n' ...
+        '  cd %s && cargo build --release -p sil'], lib, fullfile(repoDir, 'fsw'));
+end
+silDir = fullfile(modelsDir, 'harness', 'sil');
+json = [tempname '_fsw_params.json'];
+fsw = struct('est', cfg.est, 'rate', cfg.rate, 'att', cfg.att, 'pos', cfg.pos, ...
+    'ml', cfg.ml, 'alloc', cfg.alloc);
+fid = fopen(json, 'w');
+fprintf(fid, '%s', jsonencode(fsw));
+fclose(fid);
+old = getenv('FC_SIL_PARAMS');
+setenv('FC_SIL_PARAMS', json);
+cleanup = onCleanup(@() restore(old, json));
+in = in.setModelParameter( ...
+    'SimCustomHeaderCode', '#include "fc_sil_sim.h"', ...
+    'SimUserIncludeDirs', strjoin({silDir, fullfile(repoDir, 'fsw', 'sil', 'include')}, newline), ...
+    'SimUserSources', fullfile(silDir, 'fc_sil_sim.c'), ...
+    'SimUserLibraries', lib, ...
+    'SimCustomInitializer', 'fc_sil_sim_start();', ...
+    'SimCustomTerminator', 'fc_sil_sim_term();');
+end
+
+function restore(old, json)
+setenv('FC_SIL_PARAMS', old);
+if isfile(json)
+    delete(json);
+end
 end
 
 function o = busToStruct(v)

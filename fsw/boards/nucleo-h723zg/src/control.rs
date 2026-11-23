@@ -45,7 +45,7 @@ use embassy_stm32::peripherals::IWDG1;
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_time::{with_timeout, Duration, Instant, Ticker};
 use fc_core::bench::{BenchArming, BenchConfig};
-use fc_core::control_loop::ControlLoop;
+use fc_core::control_loop::{ControlLoop, CoreParams};
 use fc_platform::loop_monitor::LoopMonitor;
 
 /// ICD-005 `frame.num_motors`. Moves to fc-params in M7.
@@ -80,10 +80,21 @@ static THREAD_HEARTBEAT: AtomicU32 = AtomicU32::new(0);
 /// processed (it would be from an older edge); it isn't recorded.
 const MAX_LATENCY_CYCLES: u32 = timing::CPU_HZ / 1000;
 
+/// The model defaults (7" quad-X placeholders) with this board's radio
+/// layout from `radio.toml`.
+fn core_params() -> CoreParams {
+    let mut p = CoreParams::default();
+    assert_eq!(NUM_MOTORS, p.alloc.num_motors, "no frame preset for this motor count");
+    p.ml.rc_map = crate::board::RC_MAP;
+    p.ml.mode_slots = crate::board::MODE_SLOTS;
+    p.ml.nav_slots = crate::board::NAV_SLOTS;
+    p
+}
+
 #[embassy_executor::task]
 pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     let mut imu = unwrap!(BUS.imu.subscribe());
-    let mut core = ControlLoop::new(NUM_MOTORS);
+    let mut core = unwrap!(ControlLoop::with_params(core_params()).ok());
     let mut mon = LoopMonitor::new(timing::CPU_HZ, STEP_BUDGET_US);
     let mut thread = ThreadWatch::new(Instant::now());
     let mut bench = BenchArming::new(BenchConfig::new(&crate::board::RC_MAP, NUM_MOTORS));

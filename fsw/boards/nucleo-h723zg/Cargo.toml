@@ -29,3 +29,7 @@ cortex-m-rt = "0.7"
 defmt = "1"
 defmt-rtt = "1"
 panic-probe = { version = "1", features = ["print-defmt"] }
+
+[build-dependencies]
+# Reads radio.toml (build.rs).
+toml = "0.9"

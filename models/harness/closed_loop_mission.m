@@ -9,13 +9,14 @@ function mission = closed_loop_mission(varargin)
 %     16 s  POS_HOLD, hover
 %     19 s  ANGLE: roll step, pitch step, yaw step (sticks at 0.3, 0.3, 0.5)
 %     26 s  POS_HOLD: north step, east step, yaw step, climb step
-%     40 s  RTL switch: back to home at rtl_alt, land, disarm
+%     40 s  nav switch high (RTL): back to home at rtl_alt, land, disarm
 %
 %   mission = closed_loop_mission(T, ev) flies events ev for T seconds, and
 %   mission = closed_loop_mission(T, ev, batt) also scripts the battery.
 %   ev is a cell array {t, field, value} (roll, pitch, yaw, thr, arm, mode,
-%   rtl, valid), each value holding until the next one for that field; batt
-%   is {t, voltage, ...}. Mode switch: -1 ANGLE, 0 ALT_HOLD, 1 POS_HOLD.
+%   nav, valid), each value holding until the next one for that field; batt
+%   is {t, voltage, ...}. Mode switch: -1 ANGLE, 0 ALT_HOLD, 1 POS_HOLD;
+%   nav switch: -1 off, 0 POS_HOLD, 1 RTL (default ml slots).
 %
 %   Fields: T; t (1 kHz, exact k*1 ms: the root inports hold, not
 %   interpolate); rc (18 columns); batt (2 columns); rtl_alt (m); name.
@@ -28,7 +29,7 @@ if nargin == 0
           24, 'yaw', 0.5; 25, 'yaw', 0
           26, 'mode', POS_HOLD; 27, 'pitch', 0.6; 29, 'pitch', 0; 31, 'roll', 0.6; 33, 'roll', 0
           35, 'yaw', 0.5; 37, 'yaw', 0; 37.5, 'thr', 0.8; 38.5, 'thr', 0.5
-          40, 'rtl', 1};
+          40, 'nav', 1};
     batt = {};
     mission.name = 'standard';
 else
@@ -49,7 +50,7 @@ end
 
 function x = rcScript(t, ev)
 % [channels(16) failsafe valid] at times t.
-idx = struct('roll', 1, 'pitch', 2, 'yaw', 3, 'thr', 4, 'arm', 5, 'mode', 6, 'rtl', 7, 'valid', 18);
+idx = struct('roll', 1, 'pitch', 2, 'yaw', 3, 'thr', 4, 'arm', 5, 'mode', 6, 'nav', 7, 'valid', 18);
 x = zeros(numel(t), 18);
 x(:, 5) = -1; x(:, 7) = -1; x(:, 18) = 1;
 [~, order] = sort(cell2mat(ev(:, 1)));

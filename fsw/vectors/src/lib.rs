@@ -95,6 +95,11 @@ impl Table {
         &self.name
     }
 
+    /// Row `row`, all columns in file order.
+    pub fn row(&self, row: usize) -> &[f64] {
+        &self.rows[row]
+    }
+
     /// Column names in file order.
     pub fn columns(&self) -> Vec<&str> {
         let mut v: Vec<(&str, usize)> = self.cols.iter().map(|(k, &i)| (k.as_str(), i)).collect();
