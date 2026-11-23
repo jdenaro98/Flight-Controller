@@ -94,6 +94,9 @@ pub enum BenchState {
     Passthrough = 1,
     /// Armed, one motor at the motor-test value, the others stopped (DShot 0).
     MotorTest = 2,
+    /// Armed (FW-3 WP8): the motors get the flight core's command, and only
+    /// while mode logic has armed too; otherwise DShot 0.
+    FlightCore = 3,
 }
 
 impl From<BenchState> for u8 {
@@ -109,6 +112,7 @@ impl TryFrom<u8> for BenchState {
             0 => Self::Disarmed,
             1 => Self::Passthrough,
             2 => Self::MotorTest,
+            3 => Self::FlightCore,
             other => return Err(other),
         })
     }

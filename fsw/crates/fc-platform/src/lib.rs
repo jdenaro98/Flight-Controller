@@ -38,8 +38,9 @@ pub mod timing;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LoopStatus,
-    MagSample, RcInput,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
+    FlightMode, GpsFix, HomePosition, ImuSample, LoopStatus, MagSample, ModeLogicStatus,
+    PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 
 /// The lock every topic uses. Safe across executors and interrupt priorities.
@@ -162,6 +163,8 @@ pub mod slots {
     pub const ACTUATOR: usize = 3;
     pub const LOOP_STATUS: usize = 2;
     pub const BENCH: usize = 2;
+    /// Flight-core telemetry (FW-3 WP8): the link, plus one logger.
+    pub const CORE: usize = 2;
 }
 
 /// Every ICD-001 topic, the ICD-004 command, loop health and the bench gate. The board declares one `static BUS: Bus = Bus::new();`
@@ -177,6 +180,16 @@ pub struct Bus {
     pub loop_status: Topic<LoopStatus, { slots::LOOP_STATUS }>,
     /// Bench arming gate (FW-2 WP4).
     pub bench: Topic<BenchStatus, { slots::BENCH }>,
+    // Flight-core outputs (FW-3 WP8), published by the control task at the
+    // rates in `fc_core::telemetry`.
+    pub state: Topic<VehicleState, { slots::CORE }>,
+    pub home: Topic<HomePosition, { slots::CORE }>,
+    pub mode: Topic<FlightMode, { slots::CORE }>,
+    pub ml_status: Topic<ModeLogicStatus, { slots::CORE }>,
+    pub rate_status: Topic<RateCtrlStatus, { slots::CORE }>,
+    pub att_status: Topic<AttCtrlStatus, { slots::CORE }>,
+    pub pos_status: Topic<PosCtrlStatus, { slots::CORE }>,
+    pub alloc_status: Topic<AllocationStatus, { slots::CORE }>,
 }
 
 impl Bus {
@@ -191,6 +204,14 @@ impl Bus {
             actuator: Topic::new(),
             loop_status: Topic::new(),
             bench: Topic::new(),
+            state: Topic::new(),
+            home: Topic::new(),
+            mode: Topic::new(),
+            ml_status: Topic::new(),
+            rate_status: Topic::new(),
+            att_status: Topic::new(),
+            pos_status: Topic::new(),
+            alloc_status: Topic::new(),
         }
     }
 }

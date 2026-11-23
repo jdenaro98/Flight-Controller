@@ -23,7 +23,13 @@
 //! [`BenchConfig::overrun_streak`] overruns in a row, an IMU timeout, or no
 //! uplink frame for [`BenchConfig::link_timeout_us`] while a motor test runs.
 //!
-//! **While armed** the motors follow one of two bench outputs:
+//! **While armed** the motors follow one of three outputs:
+//! - *flight core* (FW-3 WP8, [`BenchArming::step_with_core`]): the flight
+//!   core's command, but only while the core says armed too (mode logic's
+//!   own checks passed on the same switch edge); otherwise DShot 0. The gate
+//!   stays in front of mode logic until first flight (FW-3 open question 4):
+//!   both must allow it before a motor spins, and every gate disarm path
+//!   (switch, RC, overruns, IMU timeout) still stops the motors at once;
 //! - *throttle passthrough*: every motor gets `throttle × passthrough_max`
 //!   (full stick = 20 %). After arming or a motor test it only starts once
 //!   the stick has been low, so it never jumps to a raised stick;
@@ -123,6 +129,8 @@ pub struct BenchArming {
     /// Passthrough may follow the stick (it has been low since arming or the
     /// last motor test).
     passthrough_live: bool,
+    /// The last step forwarded the flight core instead of passthrough.
+    flight_core: bool,
     // From the last step, for the status and for link commands.
     rc_ok: bool,
     switch_on: bool,
@@ -145,6 +153,7 @@ impl BenchArming {
             last_link_us: None,
             test: None,
             passthrough_live: false,
+            flight_core: false,
             rc_ok: false,
             switch_on: false,
             throttle: 0.0,
@@ -172,6 +181,7 @@ impl BenchArming {
     pub fn state(&self) -> BenchState {
         match (self.armed, self.test) {
             (false, _) => BenchState::Disarmed,
+            (true, None) if self.flight_core => BenchState::FlightCore,
             (true, None) => BenchState::Passthrough,
             (true, Some(_)) => BenchState::MotorTest,
         }
@@ -243,6 +253,31 @@ impl BenchArming {
     /// One control step at `now_us`. `rc` is the newest `RcInput` (`None`
     /// before the first); `overrun` says the previous step went over budget.
     pub fn step(&mut self, now_us: TimeUs, rc: Option<&RcInput>, overrun: bool) -> ActuatorCommand {
+        self.run(now_us, rc, overrun, None)
+    }
+
+    /// As [`BenchArming::step`], but while armed without a motor test the
+    /// motors get `core` (the flight core's command for this step) instead of
+    /// throttle passthrough, and only if `core.armed`. A motor test still
+    /// takes over while it runs.
+    pub fn step_with_core(
+        &mut self,
+        now_us: TimeUs,
+        rc: Option<&RcInput>,
+        overrun: bool,
+        core: &ActuatorCommand,
+    ) -> ActuatorCommand {
+        self.run(now_us, rc, overrun, Some(core))
+    }
+
+    fn run(
+        &mut self,
+        now_us: TimeUs,
+        rc: Option<&RcInput>,
+        overrun: bool,
+        core: Option<&ActuatorCommand>,
+    ) -> ActuatorCommand {
+        self.flight_core = core.is_some();
         self.overruns_in_a_row = if overrun {
             self.overruns_in_a_row.saturating_add(1)
         } else {
@@ -318,6 +353,15 @@ impl BenchArming {
                 cmd.motor[t.index] = t.value;
                 return cmd;
             }
+        }
+
+        if let Some(core) = core {
+            if !core.armed {
+                return ActuatorCommand::disarmed(now_us, self.cfg.num_motors);
+            }
+            let n = usize::from(self.cfg.num_motors).min(cmd.motor.len());
+            cmd.motor[..n].copy_from_slice(&core.motor[..n]);
+            return cmd;
         }
 
         self.passthrough_live |= throttle_low;

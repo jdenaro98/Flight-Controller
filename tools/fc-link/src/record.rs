@@ -4,8 +4,9 @@
 use crate::csv::CsvRow;
 use fc_frame::{Deframer, Error, Frame};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkStatus,
-    LoopStatus, MagSample, Message, RcInput,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
+    FlightMode, GpsFix, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample, Message,
+    ModeLogicStatus, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -55,6 +56,10 @@ pub struct Recorder<S: Sink> {
     pub last_loop: Option<LoopStatus>,
     pub last_bench: Option<BenchStatus>,
     pub last_rc: Option<RcInput>,
+    /// Flight core (FW-3 WP8).
+    pub last_state: Option<VehicleState>,
+    pub last_mode: Option<FlightMode>,
+    pub last_ml: Option<ModeLogicStatus>,
     /// The first `LinkStatus` seen, so the board's counters are taken from
     /// the start of this recording, not from its boot.
     first_status: Option<LinkStatus>,
@@ -88,6 +93,9 @@ impl<S: Sink> Recorder<S> {
             last_baro: None,
             last_loop: None,
             last_bench: None,
+            last_state: None,
+            last_mode: None,
+            last_ml: None,
             last_rc: None,
             first_status: None,
             rx_pos: 0,
@@ -194,6 +202,26 @@ impl<S: Sink> Recorder<S> {
                 }
             }
             BatteryStatus::ID => drop(self.record::<BatteryStatus>(f, pc_s)?),
+            VehicleState::ID => {
+                if let Some(m) = self.record::<VehicleState>(f, pc_s)? {
+                    self.last_state = Some(m);
+                }
+            }
+            FlightMode::ID => {
+                if let Some(m) = self.record::<FlightMode>(f, pc_s)? {
+                    self.last_mode = Some(m);
+                }
+            }
+            ModeLogicStatus::ID => {
+                if let Some(m) = self.record::<ModeLogicStatus>(f, pc_s)? {
+                    self.last_ml = Some(m);
+                }
+            }
+            HomePosition::ID => drop(self.record::<HomePosition>(f, pc_s)?),
+            RateCtrlStatus::ID => drop(self.record::<RateCtrlStatus>(f, pc_s)?),
+            AttCtrlStatus::ID => drop(self.record::<AttCtrlStatus>(f, pc_s)?),
+            PosCtrlStatus::ID => drop(self.record::<PosCtrlStatus>(f, pc_s)?),
+            AllocationStatus::ID => drop(self.record::<AllocationStatus>(f, pc_s)?),
             _ => self.count(|s| s.unknown_ids += 1),
         }
         Ok(())
@@ -386,8 +414,21 @@ mod tests {
         s.extend(frame(&LoopStatus::default()));
         s.extend(frame(&ActuatorCommand::default()));
         s.extend(frame(&BenchStatus::default()));
+        s.extend(frame(&VehicleState {
+            q_nb: [1.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        }));
+        s.extend(frame(&HomePosition::default()));
+        s.extend(frame(&FlightMode::default()));
+        s.extend(frame(&ModeLogicStatus::default()));
+        s.extend(frame(&RateCtrlStatus::default()));
+        s.extend(frame(&AttCtrlStatus::default()));
+        s.extend(frame(&PosCtrlStatus::default()));
+        s.extend(frame(&AllocationStatus::default()));
         r.feed(&s, 0.0).unwrap();
-        assert_eq!(r.sink.files.len(), 10);
+        assert_eq!(r.sink.files.len(), 18);
+        assert!(r.last_state.is_some() && r.last_mode.is_some() && r.last_ml.is_some());
+        assert!(text(&r, "state.csv").contains(",0.000,0.000,0.000"));
         assert!(text(&r, "bench.csv").contains(",Disarmed,"));
         assert!(r.last_bench.is_some());
         for name in r.sink.files.keys() {
