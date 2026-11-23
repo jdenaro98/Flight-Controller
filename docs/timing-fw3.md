@@ -70,6 +70,26 @@ Against FW-2 (`timing-fw2.md`), the flight core takes the mean step from 1.9 to 
 - **Compass reads on three axes again**: field ≈ [0.31, 0.18-0.22, -0.37-0.39] G, |B| 0.51-0.54 G (bring-up read ≈ 0.465 G). The FW-2 "y, z near 0" problem looks fixed, but the bench check in section 3 (all three axes change as the board turns) hasn't been done yet.
 - Reset cause at boot: software (the probe). No watchdog reset.
 
+## Radio-on repeat (disarmed, 5 min)
+
+Same firmware, reflashed. ELRS receiver paired and live, ESC unpowered, gate disarmed. The board sat tilted at about 32° roll, 19° pitch until ~150 s, then was moved and sat at about 6° roll, 18° pitch, so `checks` went from 0x0008 to 0x0000. `fc-link --duration 300` recorded 300.0 s (`tools/fc-link/logs/wp8-rc-timing`), defmt in `wp8-rc-defmt.log`.
+
+| Quantity | Requirement | Measured | |
+|---|---|---|---|
+| Missed / overruns / IMU timeouts | 0 | 0 / 0 / 0 in 303,538 steps (1 dt reject, again in the first seconds) | ✓ |
+| Worst step | ≤ 100 µs | 48.7 µs, mean 27.0 µs | ✓ |
+| Worst stage | record | est 33.8 (at 2.0 s, estimator start. 20.5 after 8 s), ml 21.0, pos 9.1, att 1.6, rate 2.1, alloc 1.8 µs | |
+| Edge → DShot | ≤ 250 µs | 132.9 µs worst | ✓ |
+| CPU load | record | 8.92 % (worst second 9.26 %), IMU executor 5.49 % (worst 5.82 %) | |
+| Link | ≤ 65 %, 0 lost / bad / missed | mean 51.7 %, worst second 52.6 %. 0 lost bytes, 0 bad frames, 0 IMU or actuator missed | ✓ |
+| RC | | 230-244 channel frames/s, LQ 100 % (worst second 87 %), RSSI -44 to -56 dBm, 0 rx errors, 6 bad CRC in 5 min. `RcInput` on the link 14,357 (~48/s) | |
+
+With the radio live, CPU goes up ~0.2 % and the link ~1 %. Everything else is the same as the radio-off run.
+
+Also in this run:
+- **Baro init NACK at boot**: `baro: init failed: I2c(I2c(Nack))` at 0.0003 s, up 0.5 s later on the retry, then 50 samples/s with 0 I2C errors. It wasn't seen in the first run, and the BMP388 may need a few ms more after power-up/reset.
+- One more `mag: no data from the QMC5883L, configuring again` at 14.5 s.
+
 ## TODO: armed repeat (radio on, ESC on, props off)
 
 Not done yet. Per `bench-flight-core.md` section 2: gate and mode logic armed in ANGLE, throttle ~30 %, 1 minute, `fc-link` recording.
@@ -83,6 +103,26 @@ Not done yet. Per `bench-flight-core.md` section 2: gate and mode logic armed in
 | CPU load | record | TODO | |
 | Link worst second, lost bytes, bad frames, IMU / actuator missed | ≤ 65 %, 0, 0, 0 | TODO | |
 | RC (frames/s, LQ, CRC drops) | | TODO | |
+
+## Bench checks 3-4, first pass (radio on, ESC unpowered)
+
+`fc-link --props-off` recording (`tools/fc-link/logs/wp8-checks34`), defmt in `wp8-rc-defmt.log` (board time 370-515 s).
+
+**Orientation convention.** The firmware takes the IMU breakout as **chip face up, X arrow forward** (`board.rs` `IMU_ROT = Roll180`). So body forward = chip +x, right = chip −y, down = chip −z, and the chip's +Z marking (out of the top of the package) points **up** when level. The first pass held the board with the chip's +z marking down (chip face down), so "flat" read roll ≈ 175°. That is the convention we're keeping (no code change). Hold the board chip face up for every bench check.
+
+- **3. Signs: pass** (relative to the inverted hold). Roll right raised roll by about 65° (through ±180°), nose down took pitch to −49°, clockwise raised yaw by about 100°, and each came back. Euler pitch and yaw are the nose's elevation and heading whatever the roll, and roll follows the rotation about body x, so these are the right signs. "Back flat → ~0" still has to be seen chip face up.
+- **3. Compass: not done.** The QMC5883L is on the GPS module, which didn't move with the IMU board (field constant at [0.38, 0.55, −0.29] G). |B| read 0.72-0.74 G against 0.51-0.54 G earlier, so something magnetic was nearer the module.
+- **4. Arm flat: redo.** The gate armed (`bench: Armed (now FlightCore)`), but the core refused with `checks 0x0008` (tilt) because the board read inverted. Auto-disarm was not reached.
+- **4. Throttle > 5 %: pass.** `bench: ArmRefusedThrottle`, core `checks 0x000a` (bit1 throttle + bit3 tilt).
+- **4. Tilt > 30°: pass.** The gate armed, the core refused (`armed false`, bit3), and motors stayed at DShot 0.
+- Arm switch on AUX1 (ch5) and mode switch on ANGLE, as `radio.toml`. Bit5 (requested mode unavailable) was never set.
+
+### Redo, chip face up (board time 634-700 s)
+
+- **3. Back flat: pass.** Chip face up, roll and pitch settled to within ±3° in a few seconds (e.g. −1.6 / −0.3° at 644 s).
+- **4. Arm flat: pass.** At 649.56 s `bench: Armed (now FlightCore)` and `core: mode 2 armed true` in the same millisecond. At 659.56 s, **10.0 s later**, the core auto-disarmed itself (`mode 0`, `disarm_preflight_s`) and the gate stayed armed. The core then held `checks 0x0040` (bit6, arm switch not seen low) until the switch went off at 671.8 s, then 0x0000. That's the bit6 re-arm guard working, without the power-cycle case.
+- **3. Compass: axes change, magnitude off.** Turning the GPS module with the board, all three axes changed (e.g. [0.37, 0.55, −0.29] → [−0.36, 0.30, 0.37] G). |B| moved between 0.59 and 0.77 G with orientation instead of staying ≈ 0.46 G. That's the uncalibrated hard-iron offset (~0.36 G in the chip's x-y plane, `board.rs` `MAG_ROT` note) plus whatever raised it from 0.51 to 0.72 G at rest today. Calibration is M7, so a direction check is all this can give.
+- Still open in check 4: power-cycle with the arm switch on.
 
 ## TODO: bench checks 3-6 (`bench-flight-core.md`)
 
