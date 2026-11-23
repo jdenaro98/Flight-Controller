@@ -15,3 +15,4 @@ pub mod control_loop;
 pub mod estimator;
 pub mod math;
 pub mod modes;
+pub mod telemetry;

@@ -2,6 +2,8 @@
 
 **Props off for every step here.** The flight core is still a stub; the only thing that can spin a motor is the bench arming gate (`fsw/crates/fc-core/src/bench.rs`), run by the control task on every IMU sample.
 
+> **Since FW-3 WP8** the firmware runs the gate in front of the real flight core: armed, the motors get the core's command (only while mode logic is armed too) instead of throttle passthrough. Arming, disarming, the props-off ack and the motor test below work as written; the passthrough section describes FW-2. See `docs/bench-flight-core.md`.
+
 ## How the gate works
 
 | | |

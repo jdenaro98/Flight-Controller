@@ -181,7 +181,13 @@ impl Uplink {
                     t.say
                         .push("not armed yet: throttle low, then the arm switch".into());
                 }
-                if state == Some(BenchState::Passthrough) && s.throttle < 0.05 {
+                // Armed with no test running: passthrough (FW-2) or the
+                // flight core behind the gate (FW-3 WP8).
+                let armed_idle = matches!(
+                    state,
+                    Some(BenchState::Passthrough | BenchState::FlightCore)
+                );
+                if armed_idle && s.throttle < 0.05 {
                     self.prompt(0, None);
                 } else if !self.said_wait {
                     self.said_wait = true;
@@ -377,6 +383,7 @@ pub fn summary(s: &BenchStatus) -> String {
             s.throttle,
             s.passthrough * 100.0
         ),
+        Some(BenchState::FlightCore) => "ARMED flight core".to_string(),
         Some(BenchState::MotorTest) => format!(
             "ARMED test motor {} at {:.0} % ({} ms left)",
             s.test_motor,
@@ -480,6 +487,21 @@ mod tests {
             last_event: BenchEvent::TestDone.into(),
             ..status(BenchState::Passthrough, 0, events)
         }
+    }
+
+    /// FW-3 WP8: armed behind the flight core counts as armed idle.
+    #[test]
+    fn starts_when_armed_behind_the_flight_core() {
+        let mut u = Uplink::new(Some(plan()));
+        u.tick(ms(0), Some(&status(BenchState::Disarmed, 0, 1)), None);
+        let armed = BenchStatus {
+            last_event: BenchEvent::Armed.into(),
+            ..status(BenchState::FlightCore, 0, 2)
+        };
+        let t = u.tick(ms(200), Some(&armed), None);
+        assert!(t.say.iter().any(|l| l.starts_with("next: motor 1")));
+        let t = u.tick(ms(300), Some(&armed), Some(Key::Next));
+        assert!(ids(&t).contains(&MotorTest::ID));
     }
 
     #[test]

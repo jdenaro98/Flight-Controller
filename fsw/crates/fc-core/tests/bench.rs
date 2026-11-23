@@ -488,3 +488,70 @@ fn missing_channels_never_arm() {
     }
     assert!(!g.armed());
 }
+
+// FW-3 WP8: the gate in front of the flight core.
+
+fn core_cmd(armed: bool, v: f32) -> ActuatorCommand {
+    let mut c = ActuatorCommand::disarmed(0, 4);
+    c.armed = armed;
+    c.motor[..4].copy_from_slice(&[v, v + 0.01, v + 0.02, v + 0.03]);
+    c
+}
+
+impl Bench {
+    fn step_core(&mut self, throttle: f32, arm: f32, core: &ActuatorCommand) -> ActuatorCommand {
+        self.t += MS;
+        let r = rc(self.t, throttle, arm);
+        self.g.step_with_core(self.t, Some(&r), false, core)
+    }
+}
+
+#[test]
+fn flight_core_needs_both_gate_and_core_armed() {
+    let mut b = Bench::new();
+    let on = core_cmd(true, 0.3);
+    // Core armed, gate not (no props-off ack): motors off.
+    b.step_core(0.0, -1.0, &on);
+    assert!(all_off(&b.step_core(0.0, 1.0, &on)));
+    assert_eq!(b.event(), Some(BenchEvent::ArmRefusedPropsOff));
+    // Gate armed, core not: motors off, state says flight core.
+    b.ack();
+    b.step_core(0.0, -1.0, &core_cmd(false, 0.3));
+    let cmd = b.step_core(0.0, 1.0, &core_cmd(false, 0.3));
+    assert!(b.g.armed());
+    assert!(all_off(&cmd));
+    assert_eq!(b.g.state(), BenchState::FlightCore);
+    // Both armed: the core's command, whatever the throttle (no passthrough).
+    let cmd = b.step_core(0.0, 1.0, &on);
+    assert!(cmd.armed);
+    assert_eq!(&cmd.motor[..4], &on.motor[..4]);
+    assert_eq!(cmd.t_us, b.t);
+    assert_eq!(b.g.status(b.t).passthrough, 0.0);
+    // Switch off: off at once even though the core still says armed.
+    assert!(all_off(&b.step_core(0.0, -1.0, &on)));
+    assert_eq!(b.event(), Some(BenchEvent::DisarmedSwitch));
+}
+
+#[test]
+fn flight_core_rc_loss_and_motor_test_override() {
+    let mut b = Bench::new();
+    let on = core_cmd(true, 0.3);
+    b.ack();
+    b.step_core(0.0, -1.0, &on);
+    b.step_core(0.0, 1.0, &on);
+    assert!(b.g.armed());
+    // A motor test takes over while it runs.
+    b.link(test(2, 0.1, 5));
+    let cmd = b.step_core(0.0, 1.0, &on);
+    assert_eq!(b.g.state(), BenchState::MotorTest);
+    assert_eq!(&cmd.motor[..4], &[0.0, 0.1, 0.0, 0.0]);
+    for _ in 0..10 {
+        b.step_core(0.0, 1.0, &on);
+    }
+    assert_eq!(b.g.state(), BenchState::FlightCore);
+    // RC lost: off at once, whatever the core says.
+    b.t += MS;
+    let cmd = b.g.step_with_core(b.t, None, false, &on);
+    assert!(all_off(&cmd));
+    assert!(!b.g.armed());
+}

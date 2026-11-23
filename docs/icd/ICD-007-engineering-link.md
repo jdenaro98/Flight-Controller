@@ -39,7 +39,20 @@ Worst-case frame sizes on the wire (delimiter included), from `fc_frame::frame_l
 | `GpsFix` | 63 | 10 Hz | 0.6 | 0.3 |
 | `BenchStatus` | 42 | 10 Hz | 0.4 | 0.2 |
 | `LoopStatus`, `LinkStatus` | 85, 41 | 1 Hz | 0.1 | 0.1 |
-| **Total** | | | **120.6** | **60** |
+| **Total, FW-2** | | | **120.6** | **60** |
+
+FW-3 WP8 adds the flight core's telemetry and halves the actuator stream (`fc-frame`'s `full_stream_fits_the_link` counts it):
+
+| Change | Bytes | Rate | kB/s | % of 2 Mbaud |
+|---|---|---|---|---|
+| `ActuatorCommand` 1 kHz → 500 Hz | 50 | −500 Hz | −25.0 | −12.5 |
+| `VehicleState` | 125 | 100 Hz | 12.5 | 6.3 |
+| `FlightMode` + `ModeLogicStatus` | 22 + 57 | 100 Hz worst (on-change cap), 10 Hz typical | 7.9 | 4.0 |
+| `RateCtrlStatus`, `AttCtrlStatus`, `PosCtrlStatus`, `AllocationStatus` | 76 + 37 + 77 + 20 | 50 Hz | 10.5 | 5.3 |
+| `HomePosition` | 37 | 1 Hz | 0.04 | 0.0 |
+| **Total, FW-3** | | | **126.5** | **63** |
+
+Without halving the actuator stream the worst case would be ~76 %. `AllocLog` (83 B) isn't sent; at 50 Hz it would add 2 %.
 
 At the old 921600 baud the same stream is 131 %, and 90 % with the actuator command decimated to 250 Hz, so the baud went up instead (WP5 options, in order: 2 Mbaud, decimate, USB CDC). `ActuatorFeedback` (56 B, bidirectional DShot, not sent yet) would add 28 % at 1 kHz: decimate it, or move to USB CDC (M6), when it lands. The fallback if the ST-LINK can't carry 2 Mbaud cleanly is `ACTUATOR_LINK_DIV = 4` in `main.rs` and 921600 on both ends.
 
@@ -62,13 +75,17 @@ wire: 02 F0 06 C0 84 3D E8 07 01 01 06 D0 86 03 81 41 00
 | `BaroSample` | 0x03 | every sample on the bus (50 Hz) | ICD-001. From FW-1 WP6b |
 | `LoopStatus` | 0x60 | 1 Hz | Control-loop health, below. From FW-2 WP1 |
 | `BenchStatus` | 0x61 | 10 Hz, plus at once on every bench event | Bench arming gate, below. From FW-2 WP4. `fc-link` writes `bench.csv` |
-| `ActuatorCommand` | 0x30 | every `ACTUATOR_LINK_DIV`th control step (1 = every step, ~978 Hz) | ICD-004. From FW-2 WP5. `fc-link` writes `actuator.csv` |
+| `ActuatorCommand` | 0x30 | every `ACTUATOR_LINK_DIV`th control step (2 since FW-3 WP8, ~489 Hz; 1 in FW-2) | ICD-004. From FW-2 WP5. `fc-link` writes `actuator.csv` |
 | `RcInput` | 0x05 | at most 50 Hz (newest after ≥ 20 ms), plus at once whenever `valid` or `failsafe` changes | ICD-001. From FW-2 WP3; the bus carries every frame (ELRS 50-500 Hz), the link is decimated to fit. `fc-link` writes `rc.csv` |
+| `VehicleState` | 0x20 | every 10th control step (~98 Hz) | ICD-002, the estimator's output. FW-3 WP8. `fc-link` writes `state.csv`, with `roll_deg`, `pitch_deg`, `yaw_deg` added (ZYX from `q_nb`) |
+| `FlightMode`, `ModeLogicStatus` | 0x22, 0x2C | together, on a change of a discrete field (at most every 10 ms) and every 100 ms | ICD-003, mode logic. FW-3 WP8. `mode.csv`, `mode_logic.csv`. "Discrete" = mode, armed, flags, failsafe reason, requested mode, RC state, arm checks, landed, holds, RTL phase (`fc_core::telemetry`) |
+| `RateCtrlStatus`, `AttCtrlStatus`, `PosCtrlStatus`, `AllocationStatus` | 0x28, 0x2A, 0x2B, 0x27 | every 20th control step, on the position step (~49 Hz) | ICD-003. FW-3 WP8. `rate_ctrl.csv`, `att_ctrl.csv`, `pos_ctrl.csv`, `alloc_status.csv` |
+| `HomePosition` | 0x21 | on a change and every 1 s | ICD-002. FW-3 WP8. `home.csv` |
 | Other ICD-001 messages | | as their drivers publish them | |
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample or actuator command is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed` or `actuator_missed`.
 
-Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes first, then `ActuatorCommand`, then everything else. A per-step stream can then only be held up by one other frame (at most 83 B, ~0.4 ms at 2 Mbaud), never by a whole burst. Before WP6 the actuator stream came last, and the 1 Hz burst (`LinkStatus`, `LoopStatus`, a `MagSample` and an `RcInput` all within ~1 ms of each whole second, ~240 B) occasionally kept the link busy for more than one control period, so one command was overwritten.
+Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes first, then `ActuatorCommand`, then the other sensor and status frames, then the flight-core telemetry (FW-3 WP8). A per-step stream can then only be held up by one other frame (at most 125 B, a `VehicleState`, ~0.63 ms at 2 Mbaud; 83 B before FW-3), never by a whole burst. Before WP6 the actuator stream came last, and the 1 Hz burst (`LinkStatus`, `LoopStatus`, a `MagSample` and an `RcInput` all within ~1 ms of each whole second, ~240 B) occasionally kept the link busy for more than one control period, so one command was overwritten.
 
 ## LinkStatus (1 Hz)
 | Field | Type | Unit | Notes |
@@ -103,12 +120,12 @@ From the bench arming gate (`fsw/crates/fc-core/src/bench.rs`, FW-2 WP4), run by
 | Field | Type | Unit | Notes |
 |---|---|---|---|
 | `t_us` | u64 | µs | Board time |
-| `state` | u8 | | `BenchState`: 0 disarmed, 1 armed with RC throttle passthrough, 2 armed with a motor test running |
+| `state` | u8 | | `BenchState`: 0 disarmed, 1 armed with RC throttle passthrough, 2 armed with a motor test running, 3 armed behind the flight core (FW-3 WP8: the motors get the core's command while mode logic is armed too, DShot 0 otherwise) |
 | `props_off_ack` | bool | | A `PropsOffAck` arrived since boot |
 | `rc_ok` | bool | | `RcInput` valid, not failsafe, younger than 250 ms |
 | `arm_switch` | bool | | Arm channel (`rc.map[4]`) above +0.5 |
 | `throttle` | f32 | 0..1 | Throttle stick (0 when RC isn't usable) |
-| `passthrough` | f32 | 0..1 | Motor command sent to every motor in passthrough (= throttle × 0.20) |
+| `passthrough` | f32 | 0..1 | Motor command sent to every motor in passthrough (= throttle × 0.20); 0 behind the flight core |
 | `test_motor` | u8 | | Running test: ICD-005 motor number (1-based), 0 = none |
 | `test_value` | f32 | 0..1 | Running test: motor command |
 | `test_left_ms` | u16 | ms | Running test: time left |

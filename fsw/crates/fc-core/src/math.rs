@@ -165,6 +165,17 @@ pub fn euler_to_quat(roll: f32, pitch: f32, yaw: f32) -> Quat {
     ]
 }
 
+/// ZYX Euler angles `(roll, pitch, yaw)`, rad, from `q_nb`: the inverse of
+/// [`euler_to_quat`], for logs and bench displays (FW-3 WP8). Pitch is
+/// clamped at ±90°.
+pub fn quat_to_euler(q_nb: Quat) -> (f32, f32, f32) {
+    let [w, x, y, z] = q_nb;
+    let roll = atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+    let pitch = asin(clamp(2.0 * (w * y - z * x), -1.0, 1.0));
+    let yaw = atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+    (roll, pitch, yaw)
+}
+
 /// WGS-84 geodetic to ECEF, f64 (`lla_to_ecef.m`).
 pub fn lla_to_ecef(lat_rad: f64, lon_rad: f64, alt_m: f64) -> [f64; 3] {
     let a = 6378137.0;
