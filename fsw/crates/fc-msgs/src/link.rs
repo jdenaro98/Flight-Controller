@@ -85,3 +85,46 @@ pub struct LinkHeartbeat {
     /// PC milliseconds since the tool started, for logs only.
     pub pc_ms: u32,
 }
+
+/// Start or stop a hardware-in-the-loop session (M6, ICD-007 "HIL"). Only a
+/// firmware built with the `hil` feature acts on it; a flight build drops it
+/// like any unknown uplink frame. `magic` must be [`HilControl::MAGIC`].
+///
+/// `Start` puts the flight core back in its boot state (disarmed, estimator
+/// re-initialised) and zeroes the session counters, so every simulation run
+/// starts the same way, with sim time from 0, without reflashing. `Stop`
+/// commands the motors off and ends the session; sensor frames are ignored
+/// until the next `Start`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct HilControl {
+    /// [`HilControl::START`] or [`HilControl::STOP`]; anything else is ignored.
+    pub command: u8,
+    pub magic: u32,
+}
+
+impl HilControl {
+    /// "HIL!" in ASCII.
+    pub const MAGIC: u32 = 0x4849_4C21;
+    pub const START: u8 = 1;
+    pub const STOP: u8 = 2;
+
+    pub const fn start() -> Self {
+        Self {
+            command: Self::START,
+            magic: Self::MAGIC,
+        }
+    }
+
+    pub const fn stop() -> Self {
+        Self {
+            command: Self::STOP,
+            magic: Self::MAGIC,
+        }
+    }
+
+    /// Right magic and a known command.
+    pub const fn is_valid(&self) -> bool {
+        self.magic == Self::MAGIC && (self.command == Self::START || self.command == Self::STOP)
+    }
+}

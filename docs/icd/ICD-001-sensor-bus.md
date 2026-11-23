@@ -2,6 +2,8 @@
 
 Status: draft v0.1
 Producer: `sensor_models` (sim) / drivers (target) / HIL link (PC -> board)
+
+In HIL (M6) the PC sends these messages to a `hil` build of the firmware as uplink frames, with sim time in `t_us`; the rules (order within a step, `RcInput` and `BatteryStatus` on change) are in ICD-007 "HIL".
 Consumer: `fsw_estimator`, `fsw_mode_logic` (health only), logger
 
 Simulink buses: `ImuSample`, `MagSample`, `BaroSample`, `GpsFix` in `models/common/define_buses.m`, produced in sim by `models/sensors/sensor_models.slx` (`sensor_params.m` holds the part numbers and error models).

@@ -19,7 +19,7 @@
 use crc::{Crc, CRC_16_IBM_3740};
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
-    FlightMode, GpsFix, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
+    FlightMode, GpsFix, HilControl, HilStatus, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
     MaxSize, Message, ModeLogicStatus, MotorTest, PosCtrlStatus, PropsOffAck, RateCtrlStatus,
     RcInput, VehicleState,
 };
@@ -77,6 +77,7 @@ pub const MAX_PAYLOAD: usize = max_of(&[
     ActuatorCommand::POSTCARD_MAX_SIZE,
     LoopStatus::POSTCARD_MAX_SIZE,
     BenchStatus::POSTCARD_MAX_SIZE,
+    HilStatus::POSTCARD_MAX_SIZE,
     // Flight-core telemetry (FW-3 WP8). `VehicleState` is the largest frame.
     VehicleState::POSTCARD_MAX_SIZE,
     HomePosition::POSTCARD_MAX_SIZE,
@@ -89,14 +90,21 @@ pub const MAX_PAYLOAD: usize = max_of(&[
 ]);
 
 /// Largest PC → board (uplink) payload. The board's uplink deframer only
-/// needs [`UPLINK_WIRE_LEN`] bytes. `MotorTestStop` has no payload.
-pub const UPLINK_MAX_PAYLOAD: usize = max(
+/// needs [`UPLINK_WIRE_LEN`] bytes. `MotorTestStop` has no payload. Since M6
+/// the uplink also carries the sim's sensor, RC and battery messages (HIL
+/// builds act on them; `RcInput` is the largest) and `HilControl`.
+pub const UPLINK_MAX_PAYLOAD: usize = max_of(&[
     MotorTest::POSTCARD_MAX_SIZE,
-    max(
-        PropsOffAck::POSTCARD_MAX_SIZE,
-        LinkHeartbeat::POSTCARD_MAX_SIZE,
-    ),
-);
+    PropsOffAck::POSTCARD_MAX_SIZE,
+    LinkHeartbeat::POSTCARD_MAX_SIZE,
+    HilControl::POSTCARD_MAX_SIZE,
+    ImuSample::POSTCARD_MAX_SIZE,
+    MagSample::POSTCARD_MAX_SIZE,
+    BaroSample::POSTCARD_MAX_SIZE,
+    GpsFix::POSTCARD_MAX_SIZE,
+    RcInput::POSTCARD_MAX_SIZE,
+    BatteryStatus::POSTCARD_MAX_SIZE,
+]);
 
 /// Largest uplink frame on the wire, delimiter included.
 pub const UPLINK_WIRE_LEN: usize = wire_len(UPLINK_MAX_PAYLOAD);

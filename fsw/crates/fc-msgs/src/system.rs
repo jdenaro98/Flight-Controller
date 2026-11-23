@@ -188,3 +188,37 @@ impl From<BenchEvent> for u8 {
         e as u8
     }
 }
+
+/// Hardware-in-the-loop session state (M6, ICD-007 "HIL"), from a firmware
+/// built with the `hil` feature: 1 Hz, and at once after every `HilControl`.
+///
+/// Counters are for the current session (zeroed by `HilControl` start) and
+/// wrap at 2^32. Times are for the second that just ended. Board time is
+/// `t_us`; sim time is what the sensor frames carry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, MaxSize)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct HilStatus {
+    /// Board time when sent.
+    pub t_us: TimeUs,
+    /// A session is running (between `HilControl` start and stop).
+    pub running: bool,
+    /// Sim time of the newest `ImuSample` received, µs.
+    pub sim_t_us: TimeUs,
+    /// `ImuSample` frames received this session (= control steps asked for).
+    pub imu_frames: u32,
+    /// Other sensor, RC and battery frames received this session.
+    pub other_frames: u32,
+    /// Uplink frames that failed COBS, CRC, ICD version or payload decoding.
+    pub bad_frames: u32,
+    /// Frames received that the board couldn't pass on (its queue was full),
+    /// or sensor frames received with no session running.
+    pub dropped: u32,
+    /// Times no `ImuSample` arrived within the HIL timeout (500 ms of board
+    /// time) while running: the board commanded the motors off.
+    pub timeouts: u32,
+    /// Mean and worst time from an `ImuSample` frame's last byte arriving to
+    /// its `ActuatorCommand` being published, µs: the board's share of the
+    /// lockstep round trip.
+    pub in_to_cmd_mean_us: f32,
+    pub in_to_cmd_max_us: f32,
+}

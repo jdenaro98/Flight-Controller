@@ -2,7 +2,7 @@
 
 Status: draft v0.1 (2026-11-02). Major version 0 (`fc_msgs::ICD_007_MAJOR`).
 Producer: firmware `link` task (`fsw/boards/nucleo-h723zg/src/main.rs`); uplink: `tools/fc-link`
-Consumer: `tools/fc-link` (PC recorder), later the HIL link (M6); uplink: firmware `uplink` task (`uplink.rs`)
+Consumer: `tools/fc-link` (PC recorder), the HIL side `fsw/hil` (M6); uplink: firmware `uplink` task (`uplink.rs`)
 Code: `fsw/crates/fc-frame` (framing), `fsw/crates/fc-msgs` (messages)
 
 The board-to-PC data stream for bench work: sensor logs for Simulink and timing checks. It is **not** the ground-station protocol; that will be MAVLink. defmt over RTT stays the debug log.
@@ -12,7 +12,7 @@ The board-to-PC data stream for bench work: sensor logs for Simulink and timing 
 |---|---|
 | Port | USART3 TX (PD8) → ST-LINK V3 virtual COM port, the same USB cable as flashing. Uplink: ST-LINK VCP → USART3 RX (PD9), DMA1 S7 ring buffer (FW-2 WP4) |
 | Format | 2 000 000 baud, 8N1, no flow control (`board::LINK_BAUD`; 921600 until FW-2 WP5). USART3's 130 MHz kernel clock divides to it exactly. `fc-link --baud` must match |
-| Direction | Board → PC for data. PC → board for bench commands (FW-2 WP4, below); HIL is added in M6 |
+| Direction | Board → PC for data. PC → board for bench commands (FW-2 WP4, below) and, in `hil` builds, the sim's sensor frames (M6, "HIL" below) |
 
 ## Frame
 ```
@@ -154,6 +154,46 @@ Same frame and CRC as above, link-control IDs. The board only acts on these thro
 | `MotorTestStop` | 0xF2 | none | Ends a running test; stays armed |
 | `PropsOffAck` | 0xF3 | `magic` u32 = 0x50524F50 ("PROP") | Allows arming for the rest of this boot |
 | `LinkHeartbeat` | 0xF4 | `pc_ms` u32 | None besides link-alive. `fc-link` sends one every 100 ms; a motor test with no uplink frame for 500 ms disarms the gate |
+
+M6 adds `HilControl` (0xF5) and the ICD-001 messages as uplink frames; only `hil` builds act on them ("HIL" below). The board's uplink deframer is sized by `fc_frame::UPLINK_WIRE_LEN`, which since M6 is set by `RcInput` (83 B).
+
+## HIL (M6)
+Hardware in the loop: the Simulink plant on the PC stands in for the sensors and the motors (FW-4 plan, `fw-milestone-4-hil.md`). Same frame, CRC and port as above. The PC side is `fsw/hil` (`fc_hil`, M6 WP3/WP4).
+
+**Builds.** Only firmware built with the board crate's `hil` feature acts on the frames in this section. A flight build drops them like any unknown uplink frame, so it can never be flown by a PC. In a `hil` build the IMU, compass, baro, GPS and RC drivers don't run, and the motor driver sends DShot 0 whatever the core commands. Keep the ESC unpowered anyway.
+
+**Uplink messages (PC → board).** The ICD-001 messages, exactly as the drivers would publish them, plus a session control:
+
+| Message | ID | When the PC sends it | Board action (`hil` build, session running) |
+|---|---|---|---|
+| `HilControl` | 0xF5 | Before the first step (start) and after the last (stop). `command` u8 (1 start, 2 stop), `magic` u32 = 0x48494C21 ("HIL!") | Start: flight core and bench gate back to their boot state, session counters zeroed, `HilStatus` at once. Stop: motors commanded off, sensor frames ignored until the next start, `HilStatus` at once |
+| `ImuSample` | 0x01 | Every step (1 kHz), **last** in the step | Published on the IMU topic, which runs one control step (as INT1 does on the bench) |
+| `MagSample`, `BaroSample`, `GpsFix` | 0x02, 0x03, 0x04 | On the step the sim samples them (100, 50, 10 Hz) | Published on their topics |
+| `RcInput` | 0x05 | When anything but `t_us` changes, at most once every 2 ms (mode logic's period), and at least every 20 ms | Published on the RC topic |
+| `BatteryStatus` | 0x40 | When anything but `t_us` changes, and at least every 100 ms | Published on the battery topic |
+| `PropsOffAck` | 0xF3 | Once, right after start | The bench gate needs it before it hands the motors to the core (state 3). Safe here: the `hil` build never drives the ESCs |
+
+**Lockstep.** One step is: the due slow-sensor, RC and battery frames, then the `ImuSample`. The board answers with the `ActuatorCommand` of that step; its `t_us` is the `ImuSample`'s (ICD-004), which is how the PC pairs them. The PC sends the next step only after that reply (or gives up after 100 ms and stops the session). Frames within a step arrive in order on one UART, so the slow sensors are on the bus before the IMU sample that consumes them, as in SIL.
+
+**Time base.** Every `t_us` in the uplink frames is **sim time** (µs from the start of the run, starting at 0 after each `HilControl` start). In a `hil` build the control task passes the step's `ImuSample.t_us` to the flight core and the bench gate as "now", so `dt`, the estimator, mode logic and the RC staleness check all run on sim time, and a slow PC slows the whole vehicle down instead of looking like sensor dropouts. Board time is used only for: the HIL timeout (no `ImuSample` for 500 ms of board time while running: motors off, `HilStatus.timeouts` +1; the bench build's 5 ms IMU timeout is off), the IWDG, `HilStatus.t_us`, and the board's own timing measurements in `LoopStatus` and `HilStatus`.
+
+**Board → PC.** As in "What the firmware sends", except: no `ImuSample` echo (the PC made it), `ActuatorCommand` on every step (it is the lockstep reply; `ACTUATOR_LINK_DIV` is 1), and `HilStatus` (0x62) at 1 Hz and after every `HilControl`. The other sensor echoes stay, so a recording of a HIL run reads like a bench run.
+
+| `HilStatus` field | Type | Unit | Notes |
+|---|---|---|---|
+| `t_us` | u64 | µs | Board time when sent |
+| `running` | bool | | Between `HilControl` start and stop |
+| `sim_t_us` | u64 | µs | Sim time of the newest `ImuSample` |
+| `imu_frames` | u32 | count | `ImuSample` frames this session |
+| `other_frames` | u32 | count | Other sensor, RC and battery frames this session |
+| `bad_frames` | u32 | count | Uplink frames that failed COBS, CRC, ICD version or payload decoding |
+| `dropped` | u32 | count | Frames the board couldn't pass on (queue full), or sensor frames with no session running |
+| `timeouts` | u32 | count | HIL timeouts while running |
+| `in_to_cmd_mean_us`, `in_to_cmd_max_us` | f32 | µs | Last byte of an `ImuSample` frame received → its `ActuatorCommand` published, this second: the board's share of the round trip |
+
+**Budget** (worst-case frames, `fc-frame` tests `hil_uplink_fits_the_link` and `hil_downlink_fits_the_link`, 65 % rule): uplink 107.6 kB/s = **53 %** (IMU 30.5 %, `RcInput` at its 500 Hz cap 20.8 %, the rest 2 %; RC every step would be 74 %, hence the cap); downlink 90.6 kB/s = **45 %**. Each direction of the UART is independent.
+
+**Round trip.** See "Round trip (M6 WP0)": the transport alone allows 1.31× real time in lockstep with these frame sizes.
 
 ## Drop accounting
 Three counters together show where samples go missing, which is what FW-1 "Done when" item 1 (zero dropped IMU samples over 10 minutes) needs:

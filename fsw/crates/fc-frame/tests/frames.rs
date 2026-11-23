@@ -3,8 +3,8 @@
 
 use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN, UPLINK_WIRE_LEN};
 use fc_msgs::{
-    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BenchStatus, FlightMode, GpsFix,
-    HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample, Message,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
+    FlightMode, GpsFix, HilControl, HilStatus, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample, Message,
     ModeLogicStatus, MotorTest, MotorTestStop, PosCtrlStatus, PropsOffAck, RateCtrlStatus, RcInput,
     VehicleState,
 };
@@ -113,6 +113,18 @@ fn every_message_roundtrips_within_its_bound() {
         dt_rejects: u32::MAX,
         ..Default::default()
     });
+    check(HilStatus {
+        t_us: u64::MAX,
+        running: true,
+        sim_t_us: u64::MAX,
+        imu_frames: u32::MAX,
+        other_frames: u32::MAX,
+        bad_frames: u32::MAX,
+        dropped: u32::MAX,
+        timeouts: u32::MAX,
+        in_to_cmd_mean_us: 12.5,
+        in_to_cmd_max_us: f32::MAX,
+    });
     check(BenchStatus {
         t_us: u64::MAX,
         state: 255,
@@ -151,6 +163,77 @@ fn uplink_frames_fit_the_board_deframer() {
     check(MotorTestStop {});
     check(PropsOffAck::new());
     check(LinkHeartbeat { pc_ms: u32::MAX });
+    // M6 HIL: the sim's messages and the session control.
+    check(HilControl::start());
+    check(HilControl::stop());
+    check(worst_imu());
+    check(MagSample {
+        t_us: u64::MAX,
+        instance: u8::MAX,
+        ..Default::default()
+    });
+    check(BaroSample {
+        t_us: u64::MAX,
+        ..Default::default()
+    });
+    check(GpsFix {
+        t_us: u64::MAX,
+        num_sats: u8::MAX,
+        ..Default::default()
+    });
+    check(RcInput {
+        t_us: u64::MAX,
+        channels: [-1.0; 16],
+        ..Default::default()
+    });
+    check(BatteryStatus {
+        t_us: u64::MAX,
+        ..Default::default()
+    });
+}
+
+/// HIL (M6): the sim's stream, PC → board, at worst-case frame sizes and
+/// the sim's sensor rates (ICD-000), with the ICD-007 65 % rule. `RcInput`
+/// goes up when it changes, at most every 2 ms (mode logic's period) and at
+/// least every 20 ms (ICD-007 "HIL"); every step would be 74 %.
+#[test]
+fn hil_uplink_fits_the_link() {
+    let per_s = 1000 * frame_len::<ImuSample>()
+        + 100 * frame_len::<MagSample>()
+        + 50 * frame_len::<BaroSample>()
+        + 10 * frame_len::<GpsFix>()
+        + 500 * frame_len::<RcInput>()
+        + 10 * frame_len::<BatteryStatus>();
+    let pct = per_s * 100 / (2_000_000 / 10);
+    println!("worst-case HIL uplink: {per_s} B/s = {pct}% of 2 Mbaud");
+    assert!(pct <= 65, "the HIL uplink uses {pct}% of 2 Mbaud");
+}
+
+/// HIL (M6): the board → PC stream of a `hil` build: no `ImuSample` echo
+/// (the sim made it), `ActuatorCommand` every step (the lockstep reply), the
+/// sensor echoes the link already sends, the FW-3 WP8 telemetry, and
+/// `HilStatus` at 1 Hz.
+#[test]
+fn hil_downlink_fits_the_link() {
+    let per_s = 1000 * frame_len::<ActuatorCommand>()
+        + 10 * frame_len::<GpsFix>()
+        + 100 * frame_len::<MagSample>()
+        + 50 * frame_len::<BaroSample>()
+        + 50 * frame_len::<RcInput>()
+        + 10 * frame_len::<BenchStatus>()
+        + frame_len::<LoopStatus>()
+        + frame_len::<LinkStatus>()
+        + frame_len::<HilStatus>()
+        + 100 * frame_len::<VehicleState>()
+        + 100 * (frame_len::<FlightMode>() + frame_len::<ModeLogicStatus>())
+        + 50 * (frame_len::<RateCtrlStatus>()
+            + frame_len::<AttCtrlStatus>()
+            + frame_len::<PosCtrlStatus>()
+            + frame_len::<AllocationStatus>())
+        + frame_len::<HomePosition>();
+    let pct = per_s * 100 / (2_000_000 / 10);
+    println!("worst-case HIL downlink: {per_s} B/s = {pct}% of 2 Mbaud");
+    assert!(pct <= 65, "the HIL downlink uses {pct}% of 2 Mbaud");
 }
 
 /// Everything the board streams at its worst-case frame size must fit the
