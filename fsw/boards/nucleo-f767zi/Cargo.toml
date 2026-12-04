@@ -1,0 +1,37 @@
+[package]
+name = "nucleo-f767zi"
+description = "Board support and firmware entry point for the NUCLEO-F767ZI"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fc-msgs = { workspace = true, features = ["defmt"] }
+fc-platform.workspace = true
+fc-core = { workspace = true, features = ["defmt"] }
+fc-frame = { workspace = true, features = ["defmt"] }
+embassy-futures = "0.1"
+fc-hal = { workspace = true, features = ["defmt"] }
+fc-drivers = { workspace = true, features = ["defmt"] }
+embedded-hal-bus = { version = "0.3", features = ["async"] }
+# Shared I2C1 (compass + baro) behind an async mutex.
+embassy-embedded-hal = "0.6"
+embassy-sync = "0.8"
+# No `memory-x`: memory.x is ours (stack in DTCM, DMA buffers in SRAM2).
+# `single-bank`: the F767 ships with nDBANK = 1 (one 2 MB bank, 256 KB
+# sectors at the top); embassy needs to be told which layout it runs on.
+# Time driver pinned to TIM12 so TIM1/TIM8 stay free for motors.
+embassy-stm32 = { version = "0.6", features = ["stm32f767zi", "single-bank", "time-driver-tim12", "exti", "defmt", "unstable-pac"] }
+# `trace`: poll start/idle hooks for the CPU load measurement (timing.rs, FW-1 WP8).
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt", "trace"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+defmt = "1"
+defmt-rtt = "1"
+panic-probe = { version = "1", features = ["print-defmt"] }
+
+[build-dependencies]
+# Reads radio.toml (build.rs).
+toml = "0.9"

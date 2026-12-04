@@ -11,6 +11,7 @@ members = [
     "sil",
     "vectors",
     "boards/nucleo-h723zg",
+    "boards/nucleo-f767zi",
 ]
 # `cargo build` / `cargo test` from fsw/ only touches the host-buildable crates.
 # Board crates are built from their own folder, where .cargo/config.toml sets
