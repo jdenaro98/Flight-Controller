@@ -185,12 +185,18 @@ async fn main(_spawner: Spawner) {
         dshot::fill_burst(&frames, zero, one, out_buf);
 
         // A capture left over from the last frame would be the first word
-        // the DMA reads; reading CCR1 clears it.
+        // the DMA reads. Reading CCR1 clears the capture flag, but the TIM2
+        // DMA request stays latched until a transfer serves it, so the last
+        // frame's final edge would be read as soon as the stream starts.
+        // Dropping CC1DE clears the pending request; it is set again once the
+        // stream is armed.
+        cap.set_cc_dma_enable_state(Channel::Ch1, false);
         // SAFETY: plain read of the capture register.
         let _ = unsafe { ccr1.read_volatile() };
         edges.fill(0);
         let mut capture =
             unsafe { cap_ch.read(cap_req, ccr1, &mut edges[..], TransferOptions::default()) };
+        cap.set_cc_dma_enable_state(Channel::Ch1, true);
 
         pwm.waveform_up_multi_channel(
             out_dma.reborrow(),
@@ -228,7 +234,14 @@ async fn main(_spawner: Spawner) {
                 Err(e) => {
                     w.decode_errors += 1;
                     if w.decode_errors == 1 {
-                        warn!("decode error {}", e);
+                        warn!(
+                            "decode error {}; first edge deltas (ticks) {} {} {} {}",
+                            e,
+                            edges[1].wrapping_sub(edges[0]),
+                            edges[2].wrapping_sub(edges[1]),
+                            edges[3].wrapping_sub(edges[2]),
+                            edges[4].wrapping_sub(edges[3])
+                        );
                     }
                 }
                 Ok(d) => {

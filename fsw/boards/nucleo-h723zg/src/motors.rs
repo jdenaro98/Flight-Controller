@@ -5,7 +5,8 @@
 //! DShot frames (`fc_drivers::dshot::command_frames`: `armed`, ICD-005
 //! `esc.motor_map` and `prop.idle` applied) and sends them. One `TIM1_UP` DMA
 //! burst per bit writes all four compare registers through `TIM1_DMAR`, so
-//! the four frames go out together in ~30 µs (18 bit periods) from one buffer
+//! the four frames go out together in ~32 µs (19 bit periods: one idle row,
+//! 16 data bits, 2 low pad rows; see `dshot::fill_burst`) from one buffer
 //! in the non-cacheable `.dma_buffers` region.
 //!
 //! Safety in the driver itself (ICD-004), independent of the flight core:
@@ -26,9 +27,9 @@
 //! - IMU INT1 edge → DMA started (plan: ≤ 250 µs);
 //! - frame time, DMA start → last burst written.
 //!
-//! The first DShot bit leaves at most two bit periods (3.3 µs) after the DMA
-//! is started: the next update event loads bit 0 into the preload registers,
-//! the one after makes it active.
+//! The first DShot bit leaves at most three bit periods (5 µs) after the DMA
+//! is started: the idle row goes first, then bit 0 is loaded into the preload
+//! registers on the next update event and made active on the one after.
 
 use crate::board::{Irqs, MotorPort};
 use crate::memory;
@@ -65,7 +66,7 @@ pub const IDLE: f32 = 0.05;
 /// No new command for this long → motor stop. One control period (~1.02 ms
 /// with the ICM clock) plus margin for one late step.
 pub const STALE: Duration = Duration::from_micros(1_500);
-/// A frame should take ~30 µs. Far longer means the DMA never finished.
+/// A frame should take ~32 µs. Far longer means the DMA never finished.
 const FRAME_TIMEOUT: Duration = Duration::from_micros(500);
 /// A latency above this can't belong to the current command or edge.
 const MAX_LATENCY_CYCLES: u32 = timing::CPU_HZ / 1000;
