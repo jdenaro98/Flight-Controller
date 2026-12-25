@@ -13,7 +13,8 @@
 //! - RC is usable: `valid`, not `failsafe`, and fresh ([`BenchConfig::rc_stale_us`]);
 //! - the throttle stick is below [`BenchConfig::arm_thr_max`];
 //! - a `PropsOffAck` has arrived over the link since boot;
-//! - the loop isn't in an overrun streak.
+//! - the loop isn't in an overrun streak;
+//! - the board doesn't hold it for the parameters ([`BenchArming::hold`], M7).
 //!
 //! A refused edge is reported (`BenchEvent::ArmRefused*`) and the switch has
 //! to go low again before the next try, so the gate never arms by itself
@@ -125,6 +126,7 @@ pub struct BenchArming {
     switch_was_off: bool,
     overruns_in_a_row: u32,
     last_link_us: Option<TimeUs>,
+    hold: bool,
     test: Option<Test>,
     /// Passthrough may follow the stick (it has been low since arming or the
     /// last motor test).
@@ -151,6 +153,7 @@ impl BenchArming {
             switch_was_off: false,
             overruns_in_a_row: 0,
             last_link_us: None,
+            hold: false,
             test: None,
             passthrough_live: false,
             flight_core: false,
@@ -166,6 +169,23 @@ impl BenchArming {
 
     pub fn config(&self) -> &BenchConfig {
         &self.cfg
+    }
+
+    /// New limits and channels after a parameter change (M7). Only while
+    /// disarmed; ignored otherwise. The arm switch has to go off and on again,
+    /// because it may be another channel now. The props-off acknowledgement
+    /// stays.
+    pub fn reconfigure(&mut self, cfg: BenchConfig) {
+        if !self.armed {
+            self.cfg = cfg;
+            self.switch_was_off = false;
+        }
+    }
+
+    /// Refuse to arm while `hold` is set (the parameters aren't settled, M7).
+    /// Doesn't disarm.
+    pub fn hold(&mut self, hold: bool) {
+        self.hold = hold;
     }
 
     pub fn armed(&self) -> bool {
@@ -322,6 +342,8 @@ impl BenchArming {
             self.switch_was_off = false;
             if !self.props_off_ack {
                 self.event(BenchEvent::ArmRefusedPropsOff);
+            } else if self.hold {
+                self.event(BenchEvent::ArmRefusedParams);
             } else if !throttle_low {
                 self.event(BenchEvent::ArmRefusedThrottle);
             } else if streak {

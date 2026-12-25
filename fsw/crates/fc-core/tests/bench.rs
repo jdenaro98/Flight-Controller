@@ -555,3 +555,46 @@ fn flight_core_rc_loss_and_motor_test_override() {
     assert!(all_off(&cmd));
     assert!(!b.g.armed());
 }
+
+/// M7: no arming while the parameters aren't settled, and not by itself once
+/// they are.
+#[test]
+fn a_hold_refuses_arming_but_never_disarms() {
+    let mut b = Bench::new();
+    b.ack();
+    b.g.hold(true);
+    let cmd = b.flip_on();
+    assert!(all_off(&cmd));
+    assert_eq!(b.event(), Some(BenchEvent::ArmRefusedParams));
+    b.g.hold(false);
+    assert!(all_off(&b.step(0.0, 1.0)), "needs a new switch edge");
+    b.flip_on();
+    assert!(b.g.armed());
+    b.g.hold(true);
+    assert!(b.step(0.0, 1.0).armed);
+}
+
+/// M7: new channels after an apply need a fresh look at the switch.
+#[test]
+fn reconfigure_only_while_disarmed_and_needs_a_new_edge() {
+    let mut map = RC_MAP;
+    map[4] = 7;
+    let moved = BenchConfig::new(&map, 4);
+    let mut b = Bench::new();
+    b.ack();
+    b.step(0.0, -1.0); // the old arm switch was seen off
+    b.g.reconfigure(moved);
+    assert_eq!(b.g.config().arm_ch, Some(6));
+    let on = |t| {
+        let mut r = rc(t, 0.0, -1.0);
+        r.channels[6] = 1.0;
+        r
+    };
+    b.step_rc(Some(on(b.t + MS)), false);
+    assert!(!b.g.armed(), "the new switch was never seen off");
+
+    let mut b = Bench::new();
+    b.arm();
+    b.g.reconfigure(moved);
+    assert_eq!(b.g.config().arm_ch, Some(ARM));
+}

@@ -2,7 +2,7 @@
 
 Status: draft v0.1 (2026-11-02). Major version 0 (`fc_msgs::ICD_007_MAJOR`).
 Producer: firmware `link` task (`fsw/boards/nucleo-h723zg/src/main.rs`); uplink: `tools/fc-link`
-Consumer: `tools/fc-link` (PC recorder), the HIL side `fsw/hil` (M6); uplink: firmware `uplink` task (`uplink.rs`)
+Consumer: `tools/fc-link` (PC recorder, parameters), the HIL side `fsw/hil` (M6); uplink: firmware `uplink` task (`uplink.rs`)
 Code: `fsw/crates/fc-frame` (framing), `fsw/crates/fc-msgs` (messages)
 
 The board-to-PC data stream for bench work: sensor logs for Simulink and timing checks. It is **not** the ground-station protocol; that will be MAVLink. defmt over RTT stays the debug log.
@@ -94,11 +94,12 @@ wire: 02 F0 06 C0 84 3D E8 07 01 01 06 D0 86 03 81 41 00
 | `FlightMode`, `ModeLogicStatus` | 0x22, 0x2C | together, on a change of a discrete field (at most every 10 ms) and every 100 ms | ICD-003, mode logic. FW-3 WP8. `mode.csv`, `mode_logic.csv`. "Discrete" = mode, armed, flags, failsafe reason, requested mode, RC state, arm checks, landed, holds, RTL phase (`fc_core::telemetry`) |
 | `RateCtrlStatus`, `AttCtrlStatus`, `PosCtrlStatus`, `AllocationStatus` | 0x28, 0x2A, 0x2B, 0x27 | every 20th control step, on the position step (~49 Hz) | ICD-003. FW-3 WP8. `rate_ctrl.csv`, `att_ctrl.csv`, `pos_ctrl.csv`, `alloc_status.csv` |
 | `HomePosition` | 0x21 | on a change and every 1 s | ICD-002. FW-3 WP8. `home.csv` |
+| `ParamStatus`, `ParamInfo`, `ParamValue`, `ParamAck` | 0x63-0x66 | only when asked | "Parameters" below. M7, F767ZI |
 | Other ICD-001 messages | | as their drivers publish them | |
 
 One frame is in flight at a time. If the UART is still busy when a newer IMU sample or actuator command is published, the older one is never sent; the board counts it in `LinkStatus.imu_missed` or `actuator_missed`.
 
-Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes first, then `ActuatorCommand`, then the other sensor and status frames, then the flight-core telemetry (FW-3 WP8). A per-step stream can then only be held up by one other frame (at most 125 B, a `VehicleState`, ~0.63 ms at 2 Mbaud; 83 B before FW-3), never by a whole burst. Before WP6 the actuator stream came last, and the 1 Hz burst (`LinkStatus`, `LoopStatus`, a `MagSample` and an `RcInput` all within ~1 ms of each whole second, ~240 B) occasionally kept the link busy for more than one control period, so one command was overwritten.
+Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes first, then `ActuatorCommand`, then the other sensor and status frames, then the flight-core telemetry (FW-3 WP8), then parameter answers (M7). A per-step stream can then only be held up by one other frame (at most 125 B, a `VehicleState`, ~0.63 ms at 2 Mbaud; 83 B before FW-3), never by a whole burst. Before WP6 the actuator stream came last, and the 1 Hz burst (`LinkStatus`, `LoopStatus`, a `MagSample` and an `RcInput` all within ~1 ms of each whole second, ~240 B) occasionally kept the link busy for more than one control period, so one command was overwritten.
 
 ## LinkStatus (1 Hz)
 | Field | Type | Unit | Notes |
@@ -142,7 +143,7 @@ From the bench arming gate (`fsw/crates/fc-core/src/bench.rs`, FW-2 WP4), run by
 | `test_motor` | u8 | | Running test: ICD-005 motor number (1-based), 0 = none |
 | `test_value` | f32 | 0..1 | Running test: motor command |
 | `test_left_ms` | u16 | ms | Running test: time left |
-| `last_event` | u8 | | `BenchEvent` (`fc_msgs::system`): 1 props-off ack, 2 armed, 11-13 arm refused (throttle, no props-off ack, overruns), 20-24 disarmed (switch, RC lost, overruns, link timeout, IMU timeout), 30-35 motor test started / done / stopped / refused (disarmed, bad motor, throttle) |
+| `last_event` | u8 | | `BenchEvent` (`fc_msgs::system`): 1 props-off ack, 2 armed, 11-14 arm refused (throttle, no props-off ack, overruns, parameters not settled), 20-24 disarmed (switch, RC lost, overruns, link timeout, IMU timeout), 30-35 motor test started / done / stopped / refused (disarmed, bad motor, throttle) |
 | `events` | u32 | count | Events since boot; a change means a new event even if `last_event` repeats |
 
 ## PC → board (uplink, FW-2 WP4)
@@ -157,18 +158,46 @@ Same frame and CRC as above, link-control IDs. The board only acts on these thro
 
 M6 adds `HilControl` (0xF5) and the ICD-001 messages as uplink frames; only `hil` builds act on them ("HIL" below). The board's uplink deframer is sized by `fc_frame::UPLINK_WIRE_LEN`, which since M6 is set by `RcInput` (83 B).
 
+## Parameters (M7)
+Reads and changes the vehicle configuration (ICD-005 "Storage"). Request and answer: the board sends nothing by itself. Board side `fc_core::param_server` and `params.rs` (F767ZI); PC side `fsw/crates/fc-param-client`, used by `fc-link param` and `fc-hil`.
+
+A parameter is addressed by its index in the board's table, one element per frame, every value as `f64` (exact for `f32`, `u8` and `bool`). The PC gets names, types, limits and defaults from the board. An index only means something for one table, so writes and commands carry the table's ID and the board refuses any other.
+
+**PC → board**
+
+| Message | ID | Payload | Answer |
+|---|---|---|---|
+| `ParamRequest` | 0xF6 | `what` u8, `first` u16, `count` u16 | `what` 0: one `ParamStatus`. 1: one `ParamInfo` per parameter from `first` on. 2: one `ParamValue` per element. Ends early at the end of the table |
+| `ParamWrite` | 0xF7 | `table` u32, `index` u16, `element` u8, `value` f64 | `ParamAck`. Changes the staged set only, so it is allowed while armed |
+| `ParamCommand` | 0xF8 | `table` u32, `op` u8 | `ParamAck`, then `ParamStatus`. `op` 1 apply, 2 save, 3 discard the staged changes, 4 stage the firmware's defaults, 5 reboot. 1, 2 and 5 only while disarmed (neither the bench gate nor mode logic armed) |
+
+**Board → PC**
+
+| Message | ID | Payload |
+|---|---|---|
+| `ParamStatus` | 0x63 | `t_us` u64, `table` u32, `count` u16, `staged` bool (written, not applied), `unsaved` bool (applied, not saved), `reboot_needed` bool, `stored` u8 (what the boot found: 0 nothing, 1 loaded, 2 partly usable, 3 unusable), `skipped` u16 (stored parameters dropped), `arming_blocked` bool |
+| `ParamInfo` | 0x64 | `index` u16, `name` [u8;24] and `unit` [u8;12] (ASCII, zero-padded), `kind` u8 (0 f32, 1 f64, 2 u8, 3 bool), `len` u8 (elements), `flags` u8 (bit0: takes effect at the next boot), `min` f64, `max` f64 |
+| `ParamValue` | 0x65 | `index` u16, `element` u8, `value` f64 (staged), `default` f64 |
+| `ParamAck` | 0x66 | `op` u8 (0 = a write), `result` u8, `index` u16 (the parameter concerned, 0xFFFF = none), `element` u8 |
+
+`result`: 0 ok, 1 wrong table, 2 unknown parameter, element or command, 3 not a (whole) number, 4 out of range, 5 the values don't fit together (`index` says where to look), 6 not while armed, 7 save with staged changes, 8 flash error, 9 flash full until the next boot, 10 no storage in this build, 11 the control task didn't answer.
+
+- **Loss.** Every request can be repeated without harm. The PC asks again for the entries that didn't arrive, and repeats a write or command whose `ParamAck` is missing (except a reboot).
+- **Load.** Answers have the lowest send priority and wait for the link, so a full listing (about 9 kB) uses only what the telemetry leaves over. They aren't in the link budget.
+- **Order.** Values that only fit together (a new frame) are written one by one and checked together on apply.
+
 ## HIL (M6)
 Hardware in the loop: the Simulink plant on the PC stands in for the sensors and the motors (FW-4 plan, `fw-milestone-4-hil.md`). Same frame, CRC and port as above. The PC side is `fsw/hil` (`fc_hil`, M6 WP3/WP4).
 
 **Builds.** Only firmware built with the board crate's `hil` feature acts on the frames in this section. A flight build drops them like any unknown uplink frame, so it can never be flown by a PC. In a `hil` build the IMU, compass, baro, GPS and RC drivers don't run, and the motor driver sends DShot 0 whatever the core commands. Keep the ESC unpowered anyway.
 
-**Parameters.** A `hil` build flies `CoreParams::hil_quad_x_7in()`: the vehicle, radio channel order and switch slots of `harness_closed_loop`'s `quad_x_7in`, not `radio.toml`'s, because the sticks come from the sim's mission script. They are compiled in until parameters can be uploaded (M7), so HIL flies only this vehicle; `fc_hil` compares them with the harness's parameter file and refuses to start on a difference.
+**Parameters.** A `hil` build flies `CoreParams::hil_quad_x_7in()`: the vehicle, radio channel order and switch slots of `harness_closed_loop`'s `quad_x_7in`, not `radio.toml`'s, because the sticks come from the sim's mission script. That is only the starting point (M7): before a run `fc_hil` stops any session, uploads the parameters that differ from the simulator's and applies them ("Parameters"). They stay in RAM. A `hil` build neither reads nor writes the stored parameters, which belong to the real vehicle, and its values all take effect on apply, `rc.map` included. What can't be uploaded (nominal steps, atmosphere) must match, or `fc_hil` refuses to start.
 
 **Uplink messages (PC → board).** The ICD-001 messages, exactly as the drivers would publish them, plus a session control:
 
 | Message | ID | When the PC sends it | Board action (`hil` build, session running) |
 |---|---|---|---|
-| `HilControl` | 0xF5 | Before the first step (start) and after the last (stop). `command` u8 (1 start, 2 stop), `magic` u32 = 0x48494C21 ("HIL!") | Start: flight core and bench gate back to their boot state, session counters zeroed, `HilStatus` at once. Stop: motors commanded off, sensor frames ignored until the next start, `HilStatus` at once |
+| `HilControl` | 0xF5 | Before the first step (start) and after the last (stop). `command` u8 (1 start, 2 stop), `magic` u32 = 0x48494C21 ("HIL!") | Start: flight core and bench gate back to their boot state, session counters zeroed, `HilStatus` at once. Stop: motors commanded off, flight core and bench gate back to their boot state, sensor frames ignored until the next start, `HilStatus` at once |
 | `ImuSample` | 0x01 | Every step (1 kHz), **last** in the step | Published on the IMU topic, which runs one control step (as INT1 does on the bench) |
 | `MagSample`, `BaroSample`, `GpsFix` | 0x02, 0x03, 0x04 | On the step the sim samples them (100, 50, 10 Hz) | Published on their topics |
 | `RcInput` | 0x05 | When anything but `t_us` changes, at most once every 2 ms (mode logic's period), and at least every 20 ms | Published on the RC topic |
@@ -212,6 +241,6 @@ Three counters together show where samples go missing, which is what FW-1 "Done 
 | Anywhere | `fc-link`, "IMU gaps" | Steps in `ImuSample.t_us` longer than one period (rounded, so jitter isn't a gap) |
 
 ## Open items
-- [x] PC → board direction for bench commands (FW-2 WP4). HIL (M6) and parameter upload will add IDs.
+- [x] PC → board direction for bench commands (FW-2 WP4). HIL (M6) and parameters (M7) added IDs.
 - [x] Round trip for lockstep HIL measured (M6 WP0, 2026-11-23, "Round trip" above): p50 748 µs with worst-case frames, 1.31× real time; HIL stays on the VCP.
 - [x] ST-LINK V3 VCP throughput at 2 Mbaud measured (FW-2 WP5, 2026-11-16, 300 s, `logs/wp5-2mbaud`): mean 101.3 kB/s (50.6 %), worst second 108.0 kB/s (54.0 %), with `ImuSample` and `ActuatorCommand` at 988 Hz each plus GPS, mag, baro, RC, bench and status. 0 lost bytes, 0 bad frames, 0 IMU gaps, 0 board IMU misses; 2 `actuator_missed` in 296 390 commands (at exactly 258.000 s and 259.000 s board time: the 1 Hz status burst with an `RcInput` frame landing in it; fixed in WP6 by sending IMU and actuator frames first, see "Send priority"). CPU 5.3 % busy. 2 Mbaud stays; decimation and USB CDC aren't needed until `ActuatorFeedback` streams.

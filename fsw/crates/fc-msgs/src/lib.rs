@@ -20,6 +20,7 @@ pub mod actuators;
 pub mod control;
 pub mod id;
 pub mod link;
+pub mod param;
 pub mod sensors;
 pub mod state;
 pub mod system;
@@ -30,6 +31,10 @@ pub use control::{
     TorqueThrustDemand,
 };
 pub use link::{HilControl, LinkHeartbeat, LinkStatus, MotorTest, MotorTestStop, PropsOffAck};
+pub use param::{
+    ParamAck, ParamCommand, ParamInfo, ParamRequest, ParamResult, ParamStatus, ParamStored,
+    ParamValue, ParamWrite,
+};
 pub use postcard::experimental::max_size::MaxSize;
 pub use sensors::{BaroSample, BatteryStatus, FixType, GpsFix, ImuSample, MagSample, RcInput};
 pub use state::{HomePosition, VehicleState};
@@ -116,4 +121,11 @@ impl_message! {
     PropsOffAck => id::PROPS_OFF_ACK, ICD_007_MAJOR;
     LinkHeartbeat => id::LINK_HEARTBEAT, ICD_007_MAJOR;
     HilControl => id::HIL_CONTROL, ICD_007_MAJOR;
+    ParamStatus => id::PARAM_STATUS, ICD_007_MAJOR;
+    ParamInfo => id::PARAM_INFO, ICD_007_MAJOR;
+    ParamValue => id::PARAM_VALUE, ICD_007_MAJOR;
+    ParamAck => id::PARAM_ACK, ICD_007_MAJOR;
+    ParamRequest => id::PARAM_REQUEST, ICD_007_MAJOR;
+    ParamWrite => id::PARAM_WRITE, ICD_007_MAJOR;
+    ParamCommand => id::PARAM_COMMAND, ICD_007_MAJOR;
 }

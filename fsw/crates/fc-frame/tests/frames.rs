@@ -5,7 +5,8 @@ use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN, 
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
     FlightMode, GpsFix, HilControl, HilStatus, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample, Message,
-    ModeLogicStatus, MotorTest, MotorTestStop, PosCtrlStatus, PropsOffAck, RateCtrlStatus, RcInput,
+    ModeLogicStatus, MotorTest, MotorTestStop, ParamAck, ParamInfo, ParamStatus, ParamValue,
+    ParamWrite, PosCtrlStatus, PropsOffAck, RateCtrlStatus, RcInput,
     VehicleState,
 };
 
@@ -280,10 +281,47 @@ fn every_downlink_message_fits_max_wire_len() {
         frame_len::<PosCtrlStatus>(),
         frame_len::<AllocationStatus>(),
         frame_len::<RcInput>(),
+        frame_len::<ParamStatus>(),
+        frame_len::<ParamInfo>(),
+        frame_len::<ParamValue>(),
+        frame_len::<ParamAck>(),
     ] {
         assert!(n <= MAX_WIRE_LEN, "{n} > {MAX_WIRE_LEN}");
     }
     assert_eq!(MAX_WIRE_LEN, frame_len::<VehicleState>());
+}
+
+/// Parameter frames (M7) as the board and the PC send them, and the uplink
+/// ones within the board's receive buffer.
+#[test]
+fn parameter_frames_roundtrip() {
+    let info = ParamInfo {
+        index: u16::MAX,
+        name: [b'x'; 24],
+        unit: [b'y'; 12],
+        kind: 3,
+        len: 24,
+        flags: 1,
+        min: -1.0,
+        max: 1.0,
+    };
+    assert_eq!(parse_one::<ParamInfo>(&wire(&info)), info);
+    let value = ParamValue {
+        index: 300,
+        element: 23,
+        value: -2.135_087_718_461_342_4,
+        default: 0.1,
+    };
+    assert_eq!(parse_one::<ParamValue>(&wire(&value)), value);
+    let write = ParamWrite {
+        table: u32::MAX,
+        index: u16::MAX,
+        element: u8::MAX,
+        value: f64::MIN,
+    };
+    let w = wire(&write);
+    assert!(w.len() <= UPLINK_WIRE_LEN);
+    assert_eq!(parse_one::<ParamWrite>(&w), write);
 }
 
 /// Pins the byte layout, so the ICD example and any non-Rust decoder (the

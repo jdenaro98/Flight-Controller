@@ -159,6 +159,9 @@ bench_events! {
     ArmRefusedPropsOff = 12,
     /// Arm switch flipped during a loop overrun streak.
     ArmRefusedOverrun = 13,
+    /// Arm switch flipped while the parameters aren't settled: a save is
+    /// running, or the boot couldn't use everything stored (M7).
+    ArmRefusedParams = 14,
     /// Disarmed: arm switch moved off.
     DisarmedSwitch = 20,
     /// Disarmed: RC invalid, in failsafe, or stale.
