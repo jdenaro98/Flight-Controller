@@ -5,7 +5,10 @@ target = "thumbv7em-none-eabihf" # Cortex-M7 with hardware floating point
 # `cargo run` flashes the board over the Nucleo's built-in ST-LINK and streams
 # defmt log output back. Needs probe-rs: https://probe.rs
 runner = "probe-rs run --chip STM32H723ZGTx"
-rustflags = ["-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x", "-C", "link-arg=-Tdefmt.x"]
+# target-cpu=cortex-m7 enables the M7's double-precision FPU and instruction
+# scheduling. Without it LLVM targets a generic Cortex-M4F and does f64 math in
+# software (measured on the F767: worst control step 117 -> 57 us).
+rustflags = ["-C", "target-cpu=cortex-m7", "-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x", "-C", "link-arg=-Tdefmt.x"]
 
 [env]
 DEFMT_LOG = "debug"

@@ -1,0 +1,23 @@
+# Radio configuration for this board (ICD-005 rc.map, ml.mode_slots,
+# ml.nav_slots). build.rs reads it at build time and checks it; edit this
+# file, not the code, when the radio's channel order or switch layout
+# changes. Persistent, field-editable parameters come in M7.
+
+# 1-based CRSF channel for each control. EdgeTX's default order is AETR
+# (throttle on 3, yaw on 4), not the models' AERT default. ELRS wants the
+# arm switch on channel 5 (AUX1).
+[channels]
+roll = 1
+pitch = 2
+throttle = 3
+yaw = 4
+arm = 5    # AUX1, 2-position
+mode = 7   # AUX3, 3-position mode switch
+nav = 8    # AUX4, 3-position nav switch; 0 = no nav switch
+
+# Switch positions low, mid, high. Modes: ACRO, ANGLE, ALT_HOLD, POS_HOLD,
+# RTL (nav switch only), LAND, AUTOTUNE. NONE (nav switch only) leaves the
+# choice to the mode switch; any other nav slot overrides it.
+[switches]
+mode = ["ANGLE", "ANGLE", "ACRO"]     # mid unused: flies ANGLE
+nav = ["NONE", "POS_HOLD", "RTL"]     # mid = GPS + altitude hold, high = GPS return home
