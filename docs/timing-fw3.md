@@ -218,7 +218,7 @@ Not finished on the H723 (board damaged). Done on the F767, see "NUCLEO-F767ZI" 
 - **AM32 ignores DShot after a board reset, reflash or halt** until the ESC is power-cycled. Check the AM32 settings (signal timeout, arming) and consider holding the motor pins low from reset until the first frame. Fix before M8.
 - **Baro / mag I2C init at boot**: `baro: init failed: I2c(Nack)` on the first try (H723 radio-on run) and the occasional `mag: no data ... configuring again`. Look at the init ordering and arbitration on the shared I2C1.
 - **DShot frame-done outlier**: one 82 µs frame (worst; usually ~58 µs) in the F767 10-minute run. Find what delays the DMA-complete wake.
-- **F767 timing headroom** (see "The margins are thin" above).
+- **F767 timing headroom** (see "The margins are thin" above). In flight the worst step was 143 µs in HIL; it is 95 µs since M6 (`bench-hil.md`, Results). The IMU SPI clock is still 13.5 MHz.
 - **Compass hard-iron calibration** (M7).
 - **H723 examples don't link** (`gps_raw`, `i2c_scan`, `imu_slew`, `imu_whoami`, `qmc_raw`: missing `_embassy_trace_*` stubs; fails on HEAD too).
 - **Stop checks still open on the F767**: link loss during a motor test and the debugger halt.

@@ -77,22 +77,38 @@ Flash the normal firmware back (`cargo run --release`). Both builds write the
 same file, so always rebuild before flashing.
 
 ## Results (NUCLEO-F767ZI)
-Firmware: the M6 patches on `4cb595f` plus the rotation fix `293e6a6`.
-Worst steps in brackets are with the hardware square root in
-`fc-core/src/math.rs`.
+Final run 2026-12-24, on `e3e5990` plus the code moved to the flash's ITCM
+interface (`memory.x`). Check 1 is from the same evening, on the first build.
 
-| Check | Date | Result |
+| Check | Result |
+|---|---|
+| 1 Round trip, lockstep p50 / p99 / max | Pass: 0 lost, 0 bad of 27,275. 1.00 / 1.99 / 10.8 ms, 0.91x real time |
+| 1 Round trip, 1 kHz | Pass: 0 lost, 0 bad of 30,000. 1.62 / 2.77 / 25.9 ms, 90.8 % over 1 ms |
+| 3 Fly, three runs: motors, worst step, speed | Pass: motor difference 0.000000, 461 of 461 modes, 0 bad, 0 lost, 0 overruns. Worst 93.5 / 93.8 / 95.1 µs, mean 51 µs, ~0.72x |
+| 4 Replay: motors, modes | Pass: motors within 0.0050 of the model, 739 of 739 modes, worst 85.0 µs |
+| 5 Faults | Pass, all five |
+| 5 Debugger halt, armed, 2 s, twice | Pass: the IWDG reset the board both times (RCC_CSR bit 29, IWDG not frozen in debug), `fc-hil` stopped with an error 0.63 s after the halt and nothing re-armed (both seen on the second run). The debugger held the core at reset until resumed, so an unaided restart isn't shown |
+| 6 Real time: late steps | 44,999 of 45,000 late: the ST-LINK round trip alone is ~1 ms. Worst step 93.6 µs |
+| 7 Simulink t08 | **Open.** The MATLAB license had expired. `harness_closed_loop.slx` still needs the rebuild that adds the HIL variant |
+
+Worst step on the way there (fly / replay, µs):
+
+| Build | Fly | Replay |
 |---|---|---|
-| 1 Round trip, lockstep p50 / p99 / max | 2026-12-24 | Pass: 0 lost, 0 bad of 27,275. 1.00 / 1.99 / 10.8 ms, 0.91x real time |
-| 1 Round trip, 1 kHz | 2026-12-24 | Pass: 0 lost, 0 bad of 30,000. 1.62 / 2.77 / 25.9 ms, 90.8 % over 1 ms |
-| 3 Fly: motors, worst step, speed | 2026-12-24 | **Fail on step time**: worst 143.2 µs (134.5). Motor difference 0.000000, 461 of 461 modes, 0 bad, 0 lost, 0 overruns, 0.68x |
-| 4 Replay: motors, modes | 2026-12-24 | **Fail on step time**: worst 127.5 µs. Motors within 0.0050 of the model, 739 of 739 modes, 0.65x |
-| 5 Faults | 2026-12-24 | Pass, all five. The debugger halt by hand is not done |
-| 6 Real time: late steps | 2026-12-24 | 44,999 of 45,000 late (0.68x); the ST-LINK round trip alone is ~1 ms. Worst step 147.8 µs |
-| 7 Simulink t08 | | Not run |
+| First HIL build | 143.2 | 127.5 |
+| + FPU square root | 134.5 | not run |
+| + less work per step (allocator, GPS latency correction) | 124.4 | 111.6 |
+| + code on the ITCM interface, ART and prefetch on | 95.1 | 85.0 |
 
-**Open: the in-flight step is over 100 µs.** It never reached the 200 µs
-overrun budget. Worst one-second stage maxima while armed: est 56, ml 29,
-pos 28, att 13, rate 10, alloc 29 µs (the replay's estimator peaks higher,
-~90 µs). The hardware square root saves about 9 µs. Statics in DTCM gained
-nothing measurable; opt-level 2 and `s` were slower.
+Statics in DTCM gained nothing measurable, and opt-level 2 and `s` were
+slower. The margin in flight is about 5 µs, so measure again after any change
+to the 1 kHz step.
+
+The normal build with the same changes, disarmed, 60 s: worst step 59.2 µs,
+mean 25.1 µs, CPU 15.0 %, IMU edge to DShot 182.9 µs worst, no bus or link
+errors. Armed with real sensors and motors is still to do (ESC and radio), and
+so is the halt test with the ESC powered (`timing-fw3.md`): HIL always sends
+the motors zero.
+
+Stop `probe-rs` with Ctrl-C. Killing it, or `probe-rs reset`, leaves the core
+halted: the board goes silent until `probe-rs` attaches again.
