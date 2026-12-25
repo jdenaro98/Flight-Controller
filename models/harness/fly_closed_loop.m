@@ -15,6 +15,14 @@ function r = fly_closed_loop(cfg, mission)
 %   cfg.fsw_host == 2 flies the Rust flight core (SIL): build it first with
 %   `cargo build --release -p sil` in fsw/. r then has truth, cmd, fm and
 %   the ICD-001 inputs only (the core's internals aren't logged).
+%
+%   cfg.fsw_host == 3 flies it on the board (HIL): flash the firmware with
+%   `cargo run --release --features hil` in fsw/boards/nucleo-f767zi, keep the
+%   ESC unpowered, close fc-link, and build the PC side with
+%   `cargo build --release -p hil` in fsw/. It uses the one ST-LINK port found;
+%   setenv('FC_HIL_PORT', name) names another, and 'virtual' runs the core in
+%   the library instead, to check the model without a board. Same log as SIL;
+%   fm is the newest FlightMode the board sent, up to 10 ms late (fm.t_us).
 mdl = 'harness_closed_loop';
 modelsDir = fileparts(fileparts(mfilename('fullpath')));
 if ~bdIsLoaded(mdl)
@@ -30,7 +38,13 @@ for f = fieldnames(cfg).'
 end
 in = in.setExternalInput(ds);
 if cfg.fsw_host == 2
-    [in, cleanup] = silSetup(in, cfg, modelsDir); %#ok<ASGLU> restores FC_SIL_PARAMS
+    [in, cleanup] = rustSetup(in, cfg, modelsDir, 'sil', 'libfc_sil.a'); %#ok<ASGLU> restores FC_SIL_PARAMS
+elseif cfg.fsw_host == 3
+    lib = 'libfc_hil.so';
+    if ismac
+        lib = 'libfc_hil.dylib';
+    end
+    [in, cleanup] = rustSetup(in, cfg, modelsDir, 'hil', lib); %#ok<ASGLU> restores FC_HIL_PARAMS
 end
 in = in.setModelParameter('StopTime', num2str(mission.T, 17));
 wall = tic;
@@ -48,13 +62,11 @@ names = {'fm', 'flight_mode'; 'st', 'ml_status'; 'ml_pos', 'ml_pos_sp'; 'att_sp'
          'at_gains', 'at_gains'; 'at_status', 'at_status'
          'imu', 'imu_1k'; 'mag', 'mag_1k'; 'baro', 'baro_1k'; 'gps', 'gps_1k'
          'rc', 'rc_500'; 'battery', 'battery_500'};
-if cfg.fsw_host == 2
+if cfg.fsw_host >= 2
     names = names(ismember(names(:, 1), {'fm', 'imu', 'mag', 'baro', 'gps', 'rc', 'battery'}), :);
 end
-if cfg.fsw_host <= 2
-    for k = 1:size(names, 1)
-        r.(names{k, 1}) = busToStruct(so.logsout.get(names{k, 2}).Values);
-    end
+for k = 1:size(names, 1)
+    r.(names{k, 1}) = busToStruct(so.logsout.get(names{k, 2}).Values);
 end
 % PlantTruth comes at the plant step: bring the vector fields to the 1 kHz grid.
 for f = {'pos_n', 'vel_n', 'q_nb'}
@@ -66,37 +78,41 @@ r.cfg = cfg;
 r.mission = mission;
 end
 
-function [in, cleanup] = silSetup(in, cfg, modelsDir)
-% fsw_sil: write the flight software's parameter sets where the Rust core
-% reads them (FC_SIL_PARAMS) and point the model's custom code at the Rust
-% library (cargo build --release -p sil, in fsw/) and the glue in sil/.
+function [in, cleanup] = rustSetup(in, cfg, modelsDir, host, libName)
+% fsw_sil and fsw_hil (host 'sil' or 'hil'): write the flight software's
+% parameter sets where the Rust side reads them (FC_SIL_PARAMS: the core flies
+% them; FC_HIL_PARAMS: checked against what the firmware has built in) and
+% point the model's custom code at the Rust library (cargo build --release -p
+% <host>, in fsw/) and the glue in <host>/.
 repoDir = fileparts(modelsDir);
-lib = fullfile(repoDir, 'fsw', 'target', 'release', 'libfc_sil.a');
+lib = fullfile(repoDir, 'fsw', 'target', 'release', libName);
 if ~isfile(lib)
-    error('fly_closed_loop:sil', ['%s is missing: build it with\n' ...
-        '  cd %s && cargo build --release -p sil'], lib, fullfile(repoDir, 'fsw'));
+    error(['fly_closed_loop:' host], ['%s is missing: build it with\n' ...
+        '  cd %s && cargo build --release -p %s'], lib, fullfile(repoDir, 'fsw'), host);
 end
-silDir = fullfile(modelsDir, 'harness', 'sil');
+glueDir = fullfile(modelsDir, 'harness', host);
+glue = ['fc_' host '_sim'];
+var = ['FC_' upper(host) '_PARAMS'];
 json = [tempname '_fsw_params.json'];
 fsw = struct('est', cfg.est, 'rate', cfg.rate, 'att', cfg.att, 'pos', cfg.pos, ...
     'ml', cfg.ml, 'alloc', cfg.alloc);
 fid = fopen(json, 'w');
 fprintf(fid, '%s', jsonencode(fsw));
 fclose(fid);
-old = getenv('FC_SIL_PARAMS');
-setenv('FC_SIL_PARAMS', json);
-cleanup = onCleanup(@() restore(old, json));
+old = getenv(var);
+setenv(var, json);
+cleanup = onCleanup(@() restore(var, old, json));
 in = in.setModelParameter( ...
-    'SimCustomHeaderCode', '#include "fc_sil_sim.h"', ...
-    'SimUserIncludeDirs', strjoin({silDir, fullfile(repoDir, 'fsw', 'sil', 'include')}, newline), ...
-    'SimUserSources', fullfile(silDir, 'fc_sil_sim.c'), ...
+    'SimCustomHeaderCode', ['#include "' glue '.h"'], ...
+    'SimUserIncludeDirs', strjoin({glueDir, fullfile(repoDir, 'fsw', host, 'include')}, newline), ...
+    'SimUserSources', fullfile(glueDir, [glue '.c']), ...
     'SimUserLibraries', lib, ...
-    'SimCustomInitializer', 'fc_sil_sim_start();', ...
-    'SimCustomTerminator', 'fc_sil_sim_term();');
+    'SimCustomInitializer', [glue '_start();'], ...
+    'SimCustomTerminator', [glue '_term();']);
 end
 
-function restore(old, json)
-setenv('FC_SIL_PARAMS', old);
+function restore(var, old, json)
+setenv(var, old);
 if isfile(json)
     delete(json);
 end

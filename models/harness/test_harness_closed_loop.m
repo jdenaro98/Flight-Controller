@@ -7,7 +7,7 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
     %   (closed_loop_mission.m) on the 7" quad-X and hex-X placeholders, on
     %   truth with ideal sensors (M2), then on fsw_estimator with every
     %   sensor error on (M3). Test 7 flies it in wind and turbulence. Test 8
-    %   runs the HIL placeholder. Test 9 writes the whole chain's
+    %   flies the board (HIL) against SIL, if FC_HIL_PORT names one. Test 9 writes the whole chain's
     %   inputs and outputs to models/test-vectors/closed_loop/. Test 10 flies
     %   a whole autotune through fsw_autotune in place. Test 11 flies the
     %   Rust flight core (SIL, fsw/sil) against tests 5 and 6. Key numbers go
@@ -181,14 +181,35 @@ classdef test_harness_closed_loop < matlab.unittest.TestCase
             tc.checkMission('hex_wind', lim);
         end
 
-        function t08_hil_placeholder(tc)
-            % Same ports, motors off: the model updates and the vehicle sits.
-            cfg = closed_loop_setup('quad_x_7in', 'fsw_host', 3);
-            mission = closed_loop_mission(2, {0, 'arm', 1});
-            r = fly_closed_loop(cfg, mission);
-            tc.verifyEqual(max(r.cmd.motor, [], 'all'), 0);
-            tc.verifyLessThan(max(abs(r.truth.pos_n(:, 3))), 1e-3);
-            tc.record('t08_hil_placeholder', struct('wall_s', r.wall_s));
+        function t08_hil_matches_sil(tc)
+            % The Rust flight core on the board (fsw_host 3) flies the
+            % standard mission on the estimate, against the same core on the
+            % PC (fsw_host 2). Runs only when FC_HIL_PORT is set: '' can't
+            % be told from unset, so name the port (or 'virtual').
+            port = getenv('FC_HIL_PORT');
+            tc.assumeTrue(~isempty(port), ['No board: flash the hil firmware, then ' ...
+                'setenv(''FC_HIL_PORT'', ''/dev/cu.usbmodem...'') (or ''virtual'')']);
+            cfg = closed_loop_setup('quad_x_7in', 'fsw_host', 2);
+            sil = fly_closed_loop(cfg, closed_loop_mission());
+            cfg.fsw_host = 3;
+            hil = fly_closed_loop(cfg, closed_loop_mission());
+            tc.verifyEqual(tc.modeSequence(hil), tc.modeSequence(sil));
+            k = numel(sil.t);
+            m.port = port;
+            m.arm_t_diff_s = abs(hil.t(find(hil.cmd.armed, 1)) - sil.t(find(sil.cmd.armed, 1)));
+            m.disarm_t_diff_s = abs(hil.t(find(hil.cmd.armed, 1, 'last')) - sil.t(find(sil.cmd.armed, 1, 'last')));
+            m.max_pos_diff_m = max(vecnorm(hil.truth.pos_n(1:k, :) - sil.truth.pos_n(1:k, :), 2, 2));
+            m.landing_dist_m = norm(hil.truth.pos_n(end, 1:2));
+            m.sil_landing_dist_m = norm(sil.truth.pos_n(end, 1:2));
+            m.wall_s = hil.wall_s;
+            m.real_time_factor = hil.t(end)/hil.wall_s;
+            tc.record('t08_hil_matches_sil', m);
+            % The limits of SIL against MIL (test 11).
+            tc.verifyLessThan(m.arm_t_diff_s, 1e-3);
+            tc.verifyLessThan(m.disarm_t_diff_s, 0.05);
+            tc.verifyLessThan(m.max_pos_diff_m, 0.03);
+            tc.verifyLessThan(m.landing_dist_m, tc.limitsEstimate().landing_dist_m);
+            tc.verifyFalse(hil.cmd.armed(end), 'disarmed at the end');
         end
 
         function t09_export_vectors(tc)
