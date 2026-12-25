@@ -4,7 +4,8 @@
 use fc_msgs::{
     id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, BenchEvent, BenchState,
     BenchStatus, FixType, GpsFix, HilControl, HilStatus, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
-    HomePosition, MaxSize, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput, VehicleState,
+    HomePosition, MaxSize, Message, MotorTest, MotorTestStop, ParamAck, ParamCommand, ParamInfo,
+    ParamRequest, ParamStatus, ParamValue, ParamWrite, PropsOffAck, RcInput, VehicleState,
 };
 
 /// Encode, check the size bound, decode, compare.
@@ -373,6 +374,19 @@ fn ids_unique_and_in_their_ranges() {
     assert_ne!(LoopStatus::ID, BenchStatus::ID);
     assert_ne!(HilStatus::ID, BenchStatus::ID);
     assert_ne!(HilStatus::ID, LoopStatus::ID);
+    let params = [
+        LoopStatus::ID,
+        BenchStatus::ID,
+        HilStatus::ID,
+        ParamStatus::ID,
+        ParamInfo::ID,
+        ParamValue::ID,
+        ParamAck::ID,
+    ];
+    for (i, a) in params.iter().enumerate() {
+        assert!(id::SYSTEM.contains(a));
+        assert!(!params[i + 1..].contains(a), "system ID {a:#x} used twice");
+    }
     let link = [
         LinkStatus::ID,
         MotorTest::ID,
@@ -380,6 +394,9 @@ fn ids_unique_and_in_their_ranges() {
         PropsOffAck::ID,
         LinkHeartbeat::ID,
         HilControl::ID,
+        ParamRequest::ID,
+        ParamWrite::ID,
+        ParamCommand::ID,
     ];
     for (i, a) in link.iter().enumerate() {
         assert!(id::LINK.contains(a));

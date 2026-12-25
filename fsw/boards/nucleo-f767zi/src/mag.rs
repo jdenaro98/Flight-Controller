@@ -16,18 +16,23 @@
 //! is powered separately and can drop out), it resets and configures the chip
 //! again.
 //!
+//! Hard and soft iron are taken out with the stored calibration (`cal.mag_*`,
+//! M7); without one the field is the chip's.
+//!
 //! Sign checks for `board::MAG_ROT` (field points north and, in the northern
 //! hemisphere, down), board level, away from magnets and the USB cable:
 //! - nose north: `field_b` x is the largest positive component, z positive;
 //! - nose east: y negative; nose west: y positive;
 //! - turning the board in yaw leaves z unchanged and |B| roughly constant.
 
-use crate::board::{self, I2c1Device};
+use crate::board::I2c1Device;
 use crate::memory;
 use crate::BUS;
 use defmt::{error, info, warn};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
+use fc_calib::Affine;
 use fc_drivers::qmc5883l::{self, status, Qmc5883l, BUF_LEN};
+use fc_hal::rotation::Mat3;
 use fc_msgs::MagSample;
 
 /// Poll period: twice the chip's ODR, so no sample waits more than 5 ms.
@@ -38,11 +43,9 @@ const STALE: Duration = Duration::from_millis(50);
 const REINIT_AFTER: u32 = 4;
 
 #[embassy_executor::task]
-pub async fn mag_task(i2c: I2c1Device) {
+pub async fn mag_task(i2c: I2c1Device, r_b_s: Mat3, cal: Affine) {
     let buf = memory::dma_buffer!([u8; BUF_LEN] = [0; BUF_LEN]);
     let mut mag = Qmc5883l::new(i2c, buf);
-    // On the GPS mast, so relative to the body directly (ICD-005 `board.mag_rot`).
-    let r_b_s = board::MAG_ROT.matrix();
     let mut stats = Stats::default();
 
     'init: loop {
@@ -64,7 +67,8 @@ pub async fn mag_task(i2c: I2c1Device) {
             let now = Instant::now();
             match mag.poll().await {
                 Ok(Some(raw)) => {
-                    let sample = qmc5883l::to_sample(&raw, &r_b_s, now.as_micros(), 0);
+                    let mut sample = qmc5883l::to_sample(&raw, &r_b_s, now.as_micros(), 0);
+                    sample.field_b = cal.apply(sample.field_b);
                     BUS.mag.publish(sample);
                     stats.record(&sample, raw.status);
                     last_new = now;

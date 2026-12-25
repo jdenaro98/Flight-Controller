@@ -1,0 +1,18 @@
+[package]
+name = "fc-calib"
+description = "Sensor calibration: applying it on the board, finding it on the PC"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+default = ["fit"]
+# The PC side: collecting samples and fitting. Needs std; firmware builds
+# without it.
+fit = []
+
+[dependencies]
+fc-hal.workspace = true
+fc-msgs.workspace = true
+fc-params.workspace = true
+libm = "0.2"

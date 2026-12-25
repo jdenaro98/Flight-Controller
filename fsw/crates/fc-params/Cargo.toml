@@ -6,3 +6,6 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# The flash traits the board HALs implement (parameter storage, M7).
+embedded-storage = "0.3"
+crc = "3"

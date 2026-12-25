@@ -65,7 +65,9 @@ use fc_msgs::{
     PosCtrlStatus, PositionSetpoint, RateCtrlStatus, RateSetpoint, RcInput, TimeUs,
     TorqueThrustDemand, VehicleState,
 };
-use fc_params::{AllocParams, AttParams, EstParams, MlParams, PosParams, RateParams};
+/// Every parameter the flight core reads. Defined with the rest of the
+/// configuration in `fc-params`.
+pub use fc_params::CoreParams;
 
 /// Mode logic and attitude run every this many steps (500 Hz).
 pub const ATTITUDE_DIV: u32 = 2;
@@ -189,43 +191,6 @@ pub struct StepInfo {
     pub step: u32,
     pub due: Due,
     pub dt: Dt,
-}
-
-/// Every parameter set the flight core reads (ICD-005).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CoreParams {
-    pub est: EstParams,
-    pub ml: MlParams,
-    pub pos: PosParams,
-    pub att: AttParams,
-    pub rate: RateParams,
-    pub alloc: AllocParams,
-}
-
-impl CoreParams {
-    /// What `harness_closed_loop` flies as `quad_x_7in` with its standard
-    /// mission: the model defaults, plus the three values the harness changes
-    /// per vehicle and mission. `hil` board builds run these (M6), whatever
-    /// `radio.toml` says, because the PC's scripted sticks use the models'
-    /// channel order and switch slots. Until parameters can be uploaded (M7)
-    /// this is the one vehicle HIL flies; `fc-hil` compares it with the
-    /// harness's `<run>_fsw_params.json` before a run.
-    ///
-    /// - Hover collective (`closed_loop_params.m`): mass * g / (4 * kt *
-    ///   rho/rho_ref * omega_max^2) = 1.0 * 9.80665 / (4 * 15.7940 N), at the
-    ///   ISA density of the 50 m home. The hover-thrust estimator's clamps are
-    ///   half and twice that.
-    /// - `rtl_alt` (`closed_loop_mission.m`): 6 m, to keep the mission short.
-    pub fn hil_quad_x_7in() -> Self {
-        const HOVER: f32 = 0.15522784;
-        let mut p = Self::default();
-        p.pos.hover_thrust = HOVER;
-        p.ml.hover_thrust = HOVER;
-        p.ml.hte_min = 0.5 * HOVER;
-        p.ml.hte_max = 2.0 * HOVER;
-        p.ml.rtl_alt = 6.0;
-        p
-    }
 }
 
 /// The latest message from every source other than the IMU. The board (or

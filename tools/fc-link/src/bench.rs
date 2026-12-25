@@ -375,6 +375,7 @@ pub fn describe(e: BenchEvent) -> String {
         ArmRefusedThrottle => "arm refused: throttle not low",
         ArmRefusedPropsOff => "arm refused: no props-off acknowledgement",
         ArmRefusedOverrun => "arm refused: control loop overrunning",
+        ArmRefusedParams => "arm refused: parameters not settled (fc-link param status)",
         DisarmedSwitch => "disarmed (switch)",
         DisarmedRcLost => "DISARMED: RC lost",
         DisarmedOverrun => "DISARMED: control loop overruns",

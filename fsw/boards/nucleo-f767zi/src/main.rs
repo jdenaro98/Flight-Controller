@@ -50,6 +50,9 @@
 //! controller statuses) and summarised in the defmt log (`core_log`). The uplink
 //! (`uplink.rs`) receives those commands on USART3 RX; `BenchStatus` goes
 //! back on the link and to the defmt log (`bench_log`). Props off.
+//!
+//! Parameters (M7, `params.rs`): the vehicle configuration (ICD-005) comes
+//! from flash at boot and can be read and changed over the link.
 
 #![no_std]
 #![no_main]
@@ -67,6 +70,7 @@ mod imu;
 mod mag;
 mod memory;
 mod motors;
+mod params;
 mod rc;
 mod timing;
 mod uplink;
@@ -103,8 +107,14 @@ async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(board::config());
     control::log_reset_cause();
     let board = Board::new(p);
-
+    // Before `params::load`: its cache maintenance steals SCB, and `take`
+    // returns `None` after that.
     let mut cp = cortex_m::Peripherals::take().unwrap();
+    // Before the caches, the watchdog and the executors: it may erase a flash
+    // sector, which stalls the CPU for a second or more.
+    let params = params::load(board.flash);
+    let vehicle = params.in_use();
+
     memory::init(&mut cp.SCB, &mut cp.CPUID, &mut cp.MPU);
     timing::init(&mut cp.DCB, &mut cp.DWT);
 
@@ -120,8 +130,22 @@ async fn main(spawner: Spawner) {
     board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
     #[cfg(not(feature = "hil"))]
-    imu_spawner.spawn(unwrap!(imu::imu_task(board.imu)));
-    imu_spawner.spawn(unwrap!(control::control_task(board.watchdog)));
+    let mag_r_b_s = rotation(vehicle.board.mag_rot).matrix();
+    #[cfg(not(feature = "hil"))]
+    let correction = fc_calib::Correction::new(
+        &vehicle.cal,
+        &fc_hal::rotation::sensor_to_body(
+            rotation(vehicle.board.rot_b_brd),
+            rotation(vehicle.board.imu_rot),
+        ),
+        // On the GPS mast, so relative to the body directly.
+        &mag_r_b_s,
+    );
+    #[cfg(not(feature = "hil"))]
+    imu_spawner.spawn(unwrap!(imu::imu_task(
+        board.imu, correction
+    )));
+    imu_spawner.spawn(unwrap!(control::control_task(board.watchdog, vehicle)));
     imu_spawner.spawn(unwrap!(motors::motor_task(board.motors)));
     spawner.spawn(unwrap!(control::heartbeat()));
 
@@ -129,14 +153,18 @@ async fn main(spawner: Spawner) {
     {
         spawner.spawn(unwrap!(gps::gps_task(board.gps.uart)));
         spawner.spawn(unwrap!(gps::pps_task(board.gps.pps)));
-        spawner.spawn(unwrap!(rc::rc_task(board.rc)));
+        spawner.spawn(unwrap!(rc::rc_task(board.rc, vehicle.core.ml.rc_map)));
 
         // I2C1 is shared by the compass and the BMP388. Each device gets an
         // I2cDevice on the one mutex.
         let i2c1: &'static board::I2c1Bus = unwrap!(cortex_m::singleton!(
             : board::I2c1Bus = embassy_sync::mutex::Mutex::new(board.i2c1)
         ));
-        spawner.spawn(unwrap!(mag::mag_task(board::I2c1Device::new(i2c1))));
+        spawner.spawn(unwrap!(mag::mag_task(
+            board::I2c1Device::new(i2c1),
+            mag_r_b_s,
+            correction.mag
+        )));
         spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
         spawner.spawn(unwrap!(imu::imu_log()));
     }
@@ -153,12 +181,19 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(cpu_load()));
     spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(uplink::uplink_task(board.link_rx)));
+    spawner.spawn(unwrap!(params::param_task(params)));
     spawner.spawn(unwrap!(bench_log()));
     spawner.spawn(unwrap!(core_log()));
     spawner.spawn(unwrap!(blink(board.leds)));
 
     // Reserved for later milestones; nothing in it is configured yet.
     let _ = board.spare;
+}
+
+/// An ICD-005 `ROT_*` value. The parameter table only lets known ones in.
+#[cfg(not(feature = "hil"))]
+fn rotation(v: u8) -> fc_hal::Rotation {
+    unwrap!(fc_hal::Rotation::try_from(v).ok())
 }
 
 /// Thread-mode subscriber to the IMU topic: once a second, logs how many
@@ -302,8 +337,18 @@ async fn link(mut tx: UartTx<'static, Async>) {
             ),
             home.next(),
         );
-        let rest = match select3(per_step, rest, core).await {
-            Either3::Third(core) => {
+        // Parameter answers (M7) go last: a listing uses what is left over.
+        let rest = match select4(per_step, rest, core, params::REPLIES.receive()).await {
+            Either4::Fourth(reply) => {
+                match reply {
+                    params::Reply::Status(m) => send(&mut tx, buf, &m, &mut status).await,
+                    params::Reply::Info(m) => send(&mut tx, buf, &m, &mut status).await,
+                    params::Reply::Value(m) => send(&mut tx, buf, &m, &mut status).await,
+                    params::Reply::Ack(m) => send(&mut tx, buf, &m, &mut status).await,
+                }
+                continue;
+            }
+            Either4::Third(core) => {
                 match core {
                     Either4::First(u) => send(&mut tx, buf, &u.msg, &mut status).await,
                     Either4::Second(Either::First(u)) => {
@@ -328,14 +373,14 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 }
                 continue;
             }
-            Either3::First(Either::First(update)) => {
+            Either4::First(Either::First(update)) => {
                 if !cfg!(feature = "hil") {
                     status.imu_missed = status.imu_missed.wrapping_add(update.missed);
                     send(&mut tx, buf, &update.msg, &mut status).await;
                 }
                 continue;
             }
-            Either3::First(Either::Second(update)) => {
+            Either4::First(Either::Second(update)) => {
                 let d = actuator_div.on_message(update.missed);
                 status.actuator_missed = status.actuator_missed.wrapping_add(d.lost);
                 if d.send {
@@ -343,7 +388,7 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 }
                 continue;
             }
-            Either3::Second(rest) => rest,
+            Either4::Second(rest) => rest,
         };
         match rest {
             Either6::First(update) => send(&mut tx, buf, &update.msg, &mut status).await,
@@ -397,6 +442,7 @@ async fn bench_log() {
                 BenchEvent::ArmRefusedThrottle
                     | BenchEvent::ArmRefusedPropsOff
                     | BenchEvent::ArmRefusedOverrun
+                    | BenchEvent::ArmRefusedParams
                     | BenchEvent::DisarmedRcLost
                     | BenchEvent::DisarmedOverrun
                     | BenchEvent::DisarmedLinkTimeout

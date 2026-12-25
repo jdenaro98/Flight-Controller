@@ -1,0 +1,10 @@
+[package]
+name = "fc-param-client"
+description = "PC side of ICD-007 Parameters: list, change, apply and save a board's parameters over any byte link"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fc-frame.workspace = true
+fc-msgs.workspace = true

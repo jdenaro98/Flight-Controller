@@ -28,14 +28,14 @@ const POLL: Duration = Duration::from_millis(10);
 const LOG_EVERY: Duration = Duration::from_secs(1);
 
 #[embassy_executor::task]
-pub async fn rc_task(uart: Uart<'static, Async>) {
+pub async fn rc_task(uart: Uart<'static, Async>, rc_map: [u8; 7]) {
     // TX kept for CRSF telemetry later.
     let (_tx, rx) = uart.split();
     let ring = memory::dma_buffer!([u8; RX_RING] = [0; RX_RING]);
     let mut rx = rx.into_ring_buffered(ring);
 
     let mut parser = Parser::new();
-    let mut tracker = RcTracker::new(&board::RC_MAP, board::RC_TIMEOUT_US);
+    let mut tracker = RcTracker::new(&rc_map, board::RC_TIMEOUT_US);
     let mut stats = Stats::default();
     let mut buf = [0u8; 128];
     let mut next_log = Instant::now() + LOG_EVERY;

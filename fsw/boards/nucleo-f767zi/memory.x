@@ -16,12 +16,15 @@
  */
 MEMORY
 {
-    /* 2 MB flash: 4 x 32 KB, 1 x 128 KB, 7 x 256 KB sectors. The last 256 KB
-       sector is kept out of the linker's reach for parameter storage (M7). */
+    /* 2 MB flash: 4 x 32 KB, 1 x 128 KB, 7 x 256 KB sectors. The last two
+       256 KB sectors hold the stored parameters (M7, src/params.rs), out of
+       the linker's reach. Two, so one can be erased while the other still
+       holds the current set. */
     FLASH  : ORIGIN = 0x08000000, LENGTH = 256K  /* vectors, constants, .data's image */
-    CODE   : ORIGIN = 0x00240000, LENGTH = 1536K /* .code, as the CPU fetches it */
-    CODE_LOAD : ORIGIN = 0x08040000, LENGTH = 1536K /* the same flash, as it is programmed */
-    PARAMS : ORIGIN = 0x081C0000, LENGTH = 256K
+    CODE   : ORIGIN = 0x00240000, LENGTH = 1280K /* .code, as the CPU fetches it */
+    CODE_LOAD : ORIGIN = 0x08040000, LENGTH = 1280K /* the same flash, as it is programmed */
+    /* Only ever read here, not through ITCM: ART would keep old contents. */
+    PARAMS : ORIGIN = 0x08180000, LENGTH = 512K
 
     ITCM   : ORIGIN = 0x00000000, LENGTH = 16K
     DTCM   : ORIGIN = 0x20000000, LENGTH = 128K  /* stack; fastest, never cached */
@@ -33,7 +36,7 @@ MEMORY
 _stack_start = ORIGIN(DTCM) + LENGTH(DTCM);
 _stack_end = ORIGIN(DTCM);
 
-/* Start and size of the reserved parameter sector, for fc-params later. */
+/* Start and size of the two parameter sectors, for src/params.rs. */
 _params_start = ORIGIN(PARAMS);
 _params_size = LENGTH(PARAMS);
 

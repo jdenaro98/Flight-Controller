@@ -20,7 +20,8 @@ use crc::{Crc, CRC_16_IBM_3740};
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
     FlightMode, GpsFix, HilControl, HilStatus, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
-    MaxSize, Message, ModeLogicStatus, MotorTest, PosCtrlStatus, PropsOffAck, RateCtrlStatus,
+    MaxSize, Message, ModeLogicStatus, MotorTest, ParamAck, ParamCommand, ParamInfo, ParamRequest, ParamStatus,
+    ParamValue, ParamWrite, PosCtrlStatus, PropsOffAck, RateCtrlStatus,
     RcInput, VehicleState,
 };
 
@@ -87,6 +88,11 @@ pub const MAX_PAYLOAD: usize = max_of(&[
     AttCtrlStatus::POSTCARD_MAX_SIZE,
     PosCtrlStatus::POSTCARD_MAX_SIZE,
     AllocationStatus::POSTCARD_MAX_SIZE,
+    // Parameters (M7).
+    ParamStatus::POSTCARD_MAX_SIZE,
+    ParamInfo::POSTCARD_MAX_SIZE,
+    ParamValue::POSTCARD_MAX_SIZE,
+    ParamAck::POSTCARD_MAX_SIZE,
 ]);
 
 /// Largest PC → board (uplink) payload. The board's uplink deframer only
@@ -104,6 +110,9 @@ pub const UPLINK_MAX_PAYLOAD: usize = max_of(&[
     GpsFix::POSTCARD_MAX_SIZE,
     RcInput::POSTCARD_MAX_SIZE,
     BatteryStatus::POSTCARD_MAX_SIZE,
+    ParamRequest::POSTCARD_MAX_SIZE,
+    ParamWrite::POSTCARD_MAX_SIZE,
+    ParamCommand::POSTCARD_MAX_SIZE,
 ]);
 
 /// Largest uplink frame on the wire, delimiter included.

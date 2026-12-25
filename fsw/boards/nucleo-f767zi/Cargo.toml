@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 fc-msgs = { workspace = true, features = ["defmt"] }
+fc-params.workspace = true
+# Only the part that applies a calibration; the fitting runs on the PC.
+fc-calib = { path = "../../crates/fc-calib", default-features = false }
 fc-platform.workspace = true
 fc-core = { workspace = true, features = ["defmt"] }
 fc-frame = { workspace = true, features = ["defmt"] }
@@ -18,6 +21,8 @@ embedded-hal-bus = { version = "0.3", features = ["async"] }
 # Shared I2C1 (compass + baro) behind an async mutex.
 embassy-embedded-hal = "0.6"
 embassy-sync = "0.8"
+# The flash traits fc-params stores through (M7).
+embedded-storage = "0.3"
 # No `memory-x`: memory.x is ours (stack in DTCM, DMA buffers in SRAM2).
 # `single-bank`: the F767 ships with nDBANK = 1 (one 2 MB bank, 256 KB
 # sectors at the top); embassy needs to be told which layout it runs on.

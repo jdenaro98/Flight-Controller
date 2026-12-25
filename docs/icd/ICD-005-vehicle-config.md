@@ -4,7 +4,7 @@ Status: draft v0.1
 Producer: parameter storage (target) / data dictionary or init script (sim)
 Consumer: allocation, controllers, estimator, drivers, plant and sensor models (sim)
 
-This is where "swap the hardware" happens. Sim and target load the same parameter set; a ground tool (later) reads and writes it. Parameters are grouped; names are `GROUP_NAME` in the ground tool and `group.name` in Rust/Simulink.
+This is where "swap the hardware" happens. Sim and target load the same parameter set; `fc-link param` (M7) reads and writes it on the board. Parameters are grouped and called `group.name` everywhere. The tables below say what each one means; the ones a board stores, with their limits, are listed in `fsw/crates/fc-params/src/table.rs` ("Storage" below).
 
 ## BOARD (which board, how sensors are mounted)
 | Param | Type | Unit | Example | Notes |
@@ -133,14 +133,20 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `est.home_source` | u8 | | 1 (sim) | 1: home from `est.home_*`; 0: first good 3D GPS fix |
 | `est.home_lat_rad`, `est.home_lon_rad`, `est.home_alt_m` | f64, f64, f32 | rad, m | | Home when home_source = 1 (alt above the ellipsoid) |
 
-## SENSOR CALIBRATION (written by calibration routines)
-| Param | Type | Notes |
-|-------|------|-------|
-| `cal.gyro_bias[i]` | [f32;3] | Static bias per IMU |
-| `cal.accel_bias[i]`, `cal.accel_scale[i]` | [f32;3] | Six-position calibration |
-| `cal.mag_offset[i]` | [f32;3] | Hard iron |
-| `cal.mag_softiron[i]` | [f32;9] | Soft iron matrix |
-| `cal.board_level` | [f32;2] | Roll/pitch trim, rad |
+## SENSOR CALIBRATION (`cal.*`, written by `fc-link cal`)
+| Param | Type | Unit | Notes |
+|---|---|---|---|
+| `cal.accel_bias`, `cal.accel_scale` | [f32;3] | m/s², - | Six-side calibration, in the IMU chip's axes: `true = scale · (raw − bias)` per axis |
+| `cal.board_level` | [f32;2] | rad | Roll and pitch the board reads with the airframe level. Taken out of gyro and accelerometer, after `board.*_rot` |
+| `cal.mag_offset` | [f32;3] | G | Hard iron, in the compass chip's axes |
+| `cal.mag_softiron` | [f32;9] | - | Soft iron, row by row: `true = softiron · (raw − offset)`. Scaled so that the result has the strength of `est.mag_ref_n` |
+
+- One IMU and one compass for now, so there is no instance index. The values belong to the chips: calibrate again after changing a module, and the compass also after changing anything magnetic near it.
+- The board only applies them (`fc_calib::Correction`, in the IMU and compass tasks of the F767ZI firmware). The samples on the topics and on the link are calibrated (ICD-001). A PC tool finds the values: it undoes the present calibration on the samples it receives (`fc_calib::fit`), fits, and stores the result as parameters. No extra link messages.
+- They take effect at the next boot; `fc-link cal` restarts the board itself.
+- The gyro bias isn't a parameter. It is measured in the first still second of every boot, which is more accurate than a stored value.
+- Not covered: temperature, and the field of the motor currents. The H723ZG firmware doesn't apply `cal.*`.
+- Bench procedure: `docs/bench-calibration.md`.
 
 ## RC
 | Param | Type | Notes |
@@ -184,12 +190,35 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
 
 ## Rust (FW-3)
-`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default until parameter storage (M7).
+`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default. The F767ZI firmware starts from the same and lays the stored parameters on top ("Storage"); the H723ZG firmware has no storage.
+
+## Storage (M7)
+On the NUCLEO-F767ZI. Read and changed with `fc-link param` or any other ICD-007 "Parameters" client.
+
+**The table.** `fsw/crates/fc-params/src/table.rs` lists every parameter that can be read, changed and stored, with type, limits and unit. The defaults are the Rust structs' (checked against the models' `*_params.m`) plus the board's own: `radio.toml`, motor map, sensor rotations. A board tells its table to whoever asks, so tools have no copy. Names are permanent: a renamed parameter loses its stored value.
+
+| Difference from the tables above | |
+|---|---|
+| `pos.hover_thrust` | Also sets mode logic's `hover_thrust`. One quantity, one parameter |
+| `prop.kq_over_kt` | Instead of `prop.kq` and `prop.kt`: the flight software only uses the ratio |
+| `rc.map`, `batt.cells`, `batt.v_low`, `batt.v_crit`, `batt.tau_s`, `batt.time_s` | The `ml` struct's `rc_map` and `batt_*` |
+| Not stored | Nominal steps (`dt`), `g`, `isa_*`: they belong to the firmware. `frame.mass`, `frame.inertia`, `prop.kt`, `prop.omega_max`, `prop.tau_motor`: only the plant uses them. `esc.protocol` and the rest of `esc.*`, `filt.*`, `at.*`: nothing in the firmware reads them yet |
+
+**States.** A written value is *staged*. *Apply* checks the staged set as a whole and hands it to the control task, which restarts the flight core with it between two steps, only while disarmed. *Save* writes the applied set to flash, only while disarmed. `board.*`, `cal.*` and `rc.map` are read once by drivers, so they take effect at the next boot.
+
+**Checks.** Each value has limits. On apply, and again at boot: 4 or more motors and no more than the board has outputs, unit thrust axes, spin directions ±1, `esc.motor_map` a permutation, no RC channel used twice, known modes in the slots, `batt.v_crit` < `batt.v_low`, the hover thrust inside its clamps, a soft-iron matrix that doesn't flatten the field, and a geometry that gives a mixer.
+
+**Flash.** Two 256 KB sectors at the end of the flash (`memory.x`, `PARAMS`). A save appends an image with a CRC behind the last one and never erases, so a power cut during a save leaves the previous set in force. When a sector is full the next save goes to the other one, which was erased at boot. An image holds only what differs from the defaults, under a hash of each name, so firmware updates can add, drop and reorder parameters. The format is in `fsw/crates/fc-params/src/store.rs`. Flashing new firmware keeps the parameters; a full chip erase doesn't.
+
+**If something stored can't be used** (dropped or renamed parameter, value now out of range, a save cut short, a set that fails the checks), the board says so in its log and in `ParamStatus`, flies what is left or the defaults, and **refuses to arm** until the parameters have been looked at and saved again.
 
 ## Rules
 - The flight core reads parameters at boot and on an explicit "params changed" event while disarmed. No parameter changes affect the control loops while armed: `fsw_autotune` publishes `RateGains`, and the parameter store commits them at disarm while `valid`.
-- Every parameter has default, min, max and units in a single source-of-truth table (later: one TOML/YAML file that generates the Rust struct, the Simulink init script and the ground-tool metadata).
+- Every parameter has min, max and unit in one table (`fc-params/src/table.rs`) and its default in one place, the Rust struct, which a test holds against the Simulink init script. Tools get all of it from the board.
 
 ## Open items
-- [ ] Format of the single source-of-truth parameter file and the generator for Rust + MATLAB.
+- [x] Format of the single source of truth (M7): the Rust table above, not a generated file. The MATLAB scripts stay the source for tuning values, guarded by the `defaults_match_model_params` tests. A vehicle's own values travel as a text file (`fc-link param export` / `import`).
+- [ ] The limits in the table are first estimates, wide enough for the model vehicles. Tighten them with flight experience.
+- [x] Calibration parameters (`cal.*`) and the routines that write them (M7).
+- [ ] Compass disturbance from the motor currents: measure it once the ESC and motors run.
 - [ ] Reference airframe for the plant model until the real frame is chosen. The vehicle is a 7" quad-X (2026-10-28). Placeholder set: `plant_params('7in')` and `propulsion_params('quad_x_7in')`: 1.0 kg on 6S, motors 0.11 m off each axis, inertia [7e-3, 7e-3, 13e-3] kg·m², kt 3.0e-6, kq 5.4e-8, omega_max 2300 rad/s, tau_motor 0.045 s. The defaults (and the examples in this ICD) are still the 5" set that models 1 to 5 were verified with; switch them, and refresh those tests' expected values, when the real frame is weighed and thrust-stand data exists.

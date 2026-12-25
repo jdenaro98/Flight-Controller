@@ -42,7 +42,7 @@ enum Cmd {
     },
     /// Replay the closed-loop test vectors through the board.
     Replay {
-        /// `quad_est` is the only run that matches the firmware's vehicle.
+        /// Its parameters are uploaded first, so any run will do.
         #[arg(long, default_value = "quad_est")]
         run: String,
         /// Default: models/test-vectors/closed_loop in this repository.

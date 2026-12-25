@@ -41,6 +41,8 @@ cargo run --release -p hil -- fly
 45 s of sim time. Pass: board and PC core within 1e-4 on every motor and step,
 same modes, 0 bad frames, 0 lost bytes, 0 overruns, worst step ≤ 100 µs.
 
+The tool uploads the parameters of the run first (M7).
+
 ## 4. Replay the Simulink vectors
 ```sh
 cargo run --release -p hil -- replay

@@ -64,6 +64,11 @@ pub const LOOP_STATUS: u8 = 0x60;
 pub const BENCH_STATUS: u8 = 0x61;
 /// HIL session state from the board (M6, ICD-007 "HIL").
 pub const HIL_STATUS: u8 = 0x62;
+/// Parameters (M7, ICD-007 "Parameters"), board → PC.
+pub const PARAM_STATUS: u8 = 0x63;
+pub const PARAM_INFO: u8 = 0x64;
+pub const PARAM_VALUE: u8 = 0x65;
+pub const PARAM_ACK: u8 = 0x66;
 /// Engineering link health (ICD-007).
 pub const LINK_STATUS: u8 = 0xF0;
 /// PC → board (ICD-007 uplink, FW-2 WP4): spin one motor on the bench.
@@ -76,3 +81,7 @@ pub const PROPS_OFF_ACK: u8 = 0xF3;
 pub const LINK_HEARTBEAT: u8 = 0xF4;
 /// PC → board (M6, ICD-007 "HIL"): start or stop a HIL session. HIL builds only.
 pub const HIL_CONTROL: u8 = 0xF5;
+/// Parameters (M7, ICD-007 "Parameters"), PC → board.
+pub const PARAM_REQUEST: u8 = 0xF6;
+pub const PARAM_WRITE: u8 = 0xF7;
+pub const PARAM_COMMAND: u8 = 0xF8;

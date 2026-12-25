@@ -22,6 +22,7 @@ fc-core.workspace = true
 fc-frame.workspace = true
 fc-msgs.workspace = true
 fc-params.workspace = true
+fc-param-client.workspace = true
 fc-vectors.workspace = true
 # The array layouts of the C interface (same as SIL's).
 sil = { path = "../sil" }

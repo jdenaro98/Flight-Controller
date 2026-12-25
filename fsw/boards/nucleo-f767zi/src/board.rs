@@ -318,6 +318,8 @@ pub struct Board {
     pub motors: MotorPort,
     /// ELRS receiver on USART6 (CRSF). `rc.rs` drives it.
     pub rc: Uart<'static, Async>,
+    /// The MCU's flash controller, for stored parameters (`params.rs`, M7).
+    pub flash: Peri<'static, peripherals::FLASH>,
     pub spare: Spare,
 }
 
@@ -425,6 +427,7 @@ impl Board {
             watchdog,
             motors,
             rc,
+            flash: p.FLASH,
             spare,
         }
     }

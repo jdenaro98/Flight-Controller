@@ -1,6 +1,7 @@
 //! Boot-time static gyro bias (FW-1 WP4): average the gyro while the vehicle
-//! sits still, restart if it moves. Kept in RAM; persistent calibration is M7.
-//! The estimator tracks the remaining (dynamic) bias, per ICD-001.
+//! sits still, restart if it moves. Kept in RAM: a fresh
+//! value beats a stored one, so it isn't among the stored calibration
+//! (`cal.*`). The estimator tracks the remaining (dynamic) bias, per ICD-001.
 
 use fc_msgs::Vec3;
 
