@@ -106,6 +106,8 @@ pub struct Plant {
     motor: [f64; 4],
     /// Specific force of the last plant step, body.
     force_b: V3,
+    /// Added to the height the baro sees, m: weather.
+    pub baro_bias_m: f64,
     noise: Noise,
     inputs: Inputs,
 }
@@ -123,6 +125,7 @@ impl Plant {
             rate_b: [0.0; 3],
             motor: [0.0; 4],
             force_b: [0.0, 0.0, -G],
+            baro_bias_m: 0.0,
             noise: Noise(0x9E37_79B9_7F4A_7C15),
             inputs: Inputs::default(),
         }
@@ -147,7 +150,7 @@ impl Plant {
             i.mag.valid = true;
         }
         if self.step.is_multiple_of(20) {
-            let h = HOME_MSL_M - self.pos_n[2];
+            let h = HOME_MSL_M - self.pos_n[2] + self.baro_bias_m;
             let (t0, lapse) = (f64::from(self.est.isa_t0), f64::from(self.est.isa_lapse));
             let exp = G / (lapse * f64::from(self.est.isa_r));
             let p = f64::from(self.est.isa_p0) * (1.0 - lapse * h / t0).powf(exp);

@@ -5,7 +5,8 @@ use fc_params::table::{self, until_reboot, validate, Limits, ValueError, TABLE};
 use fc_params::{CoreParams, VehicleParams};
 use std::collections::BTreeSet;
 
-const QUAD: Limits = Limits { outputs: 4 };
+const QUAD: Limits = Limits { outputs: 4, fixed_home: false };
+const SIM: Limits = Limits { outputs: 8, fixed_home: true };
 
 fn def(name: &str) -> &'static table::ParamDef {
     &TABLE[table::index_of(name).unwrap()]
@@ -44,8 +45,8 @@ fn defaults_are_valid_and_survive_a_rewrite() {
         core: CoreParams::hil_quad_x_7in(),
         ..Default::default()
     };
-    for p in [VehicleParams::default(), hil] {
-        assert_eq!(validate(&p, QUAD), Ok(()));
+    for (p, limits) in [(VehicleParams::default(), QUAD), (hil, SIM)] {
+        assert_eq!(validate(&p, limits), Ok(()));
         let mut q = p;
         for d in TABLE {
             for i in 0..usize::from(d.len) {
@@ -191,6 +192,16 @@ fn reboot_parameters_wait() {
     assert_eq!(now.board, boot.board);
     assert_eq!(now.core.ml.rc_map, boot.core.ml.rc_map);
     assert_eq!(now.core.rate.kp[0], 0.3);
+}
+
+/// A real vehicle's home comes from GPS; only the simulator may fix it.
+#[test]
+fn a_fixed_home_is_for_hil_only() {
+    let mut p = VehicleParams::default();
+    assert_eq!(p.core.est.home_source, 0);
+    set(&mut p, "est.home_source", 0, 1.0);
+    assert_eq!(validate(&p, QUAD), Err("est.home_source"));
+    assert_eq!(validate(&p, SIM), Ok(()));
 }
 
 /// A soft-iron matrix that flattens the field can't be stored.

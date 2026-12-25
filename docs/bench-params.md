@@ -67,7 +67,7 @@ The M7 patches on `293e6a6` with M6 patches 1 to 4, disarmed, no ESC or radio.
 | Step | Date | Result |
 |---|---|---|
 | 1 | 2026-12-24 | Pass. Nothing stored, read in 27 ms |
-| 2 | 2026-12-24 | Pass with `param reboot`. Unplugging the USB cable not done yet |
+| 2 | 2026-12-24 | Pass with `param reboot`. USB cable unplugged 2026-12-25: pass, starts without a debugger, values kept |
 | 3 | 2026-12-24 | Pass |
 | 4 | 2026-12-24 | Pass, both refused by name |
 | 5 | 2026-12-24 | Pass: 0 missed, 0 overruns after 10 listings and 10 saves of one changed value. Worst step 80.8 µs, from the start-up seconds; at most 75.6 µs during the listings, 74.4 µs during the saves. A save of a full calibration (larger) and the armed step not measured |

@@ -57,6 +57,8 @@ pub fn est_params(j: &Params) -> EstParams {
         home_lat_rad: j.f64("home_lat_rad"),
         home_lon_rad: j.f64("home_lon_rad"),
         home_alt_m: j.f32("home_alt_m"),
+        // Not in the models: they have a fixed home.
+        home_every_arm: EstParams::DEFAULT.home_every_arm,
         dt: j.f32("dt"),
         g: j.f32("g"),
         isa_t0: j.f32("isa_T0"),

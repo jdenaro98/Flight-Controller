@@ -61,6 +61,6 @@ there.
 | 1 | 2026-12-25 | Pass. Bias [-0.059, -0.021, -0.169] m/s², scale [0.9987, 1.0007, 1.0019]. `\|a\|` error at rest 0.03 %, was 2 % |
 | 2 | | Not done: waits for the airframe. The enclosure reads within 1° of level |
 | 3 | 2026-12-25 | Pass. Residual 0.6 %, 21 of 24 directions, hard iron 0.306 G. `est.mag_ref_n` set to the local field first; its default is Seattle's |
-| 4 | 2026-12-25 | Partly. Four headings within 5° of magnetic. Level circle failed: field +24 to +35 % and compass ignored, from the moment the enclosure was set down; +2 to +4 % while carried just before. Probably metal in that surface, not confirmed. Not repeated on the dev board. Six sides and USB unplug not checked |
+| 4 | 2026-12-25 | Partly. Four headings within 5° of magnetic. Level circle failed: field +24 to +35 % and compass ignored, from the moment the enclosure was set down; +2 to +4 % while carried just before. Probably metal in that surface, not confirmed. Not repeated on the dev board. USB unplug: pass, all five values kept. Six sides not checked |
 
 Repeat all four steps in the airframe.

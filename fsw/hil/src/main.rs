@@ -3,6 +3,7 @@
 //! ```text
 //! fc-hil fly                       # built-in plant, lockstep, no MATLAB needed
 //! fc-hil fly --rate 1000           # the same, held to real time
+//! fc-hil fly --gps-home            # home from GPS on arming, as in real flight
 //! fc-hil replay                    # Simulink's closed-loop vectors (quad_est)
 //! fc-hil faults                    # simulator stops, damaged and lost frames
 //! fc-hil --port virtual fly        # no board: the core runs in this program
@@ -12,6 +13,7 @@
 //! `fsw/boards/nucleo-f767zi`. Exits with 1 if a check fails.
 
 use clap::{Parser, Subcommand};
+use fc_core::control_loop::CoreParams;
 use fc_hil::port::{self, LINK_BAUD, VIRTUAL};
 use fc_hil::session::Session;
 use fc_hil::{faults, fly, replay, report};
@@ -39,6 +41,10 @@ enum Cmd {
         /// Hold steps to this rate (1000 = real time). Default: lockstep.
         #[arg(long, short)]
         rate: Option<f64>,
+        /// Take home from GPS on arming, as flight firmware does, instead of
+        /// the simulator's fixed home.
+        #[arg(long)]
+        gps_home: bool,
     },
     /// Replay the closed-loop test vectors through the board.
     Replay {
@@ -82,9 +88,17 @@ fn run(args: &Args) -> fc_hil::Result<bool> {
         println!("virtual board: nothing below says anything about the target");
     }
     match &args.cmd {
-        Cmd::Fly { seconds, rate } => {
+        Cmd::Fly {
+            seconds,
+            rate,
+            gps_home,
+        } => {
+            let mut p = CoreParams::hil_quad_x_7in();
+            if *gps_home {
+                p.est.home_source = 0;
+            }
             let mut s = Session::new(port::open(&args.port, LINK_BAUD)?);
-            let f = fly::fly(&mut s, *seconds, *rate)?;
+            let f = fly::fly_with(&mut s, p, *seconds, *rate)?;
             println!(
                 "flight         {} steps, {} armed, up to {:.1} m, {:.0} deg tilt, landed {:.2} m from home{}",
                 f.steps,

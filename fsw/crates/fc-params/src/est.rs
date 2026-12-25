@@ -91,12 +91,16 @@ pub struct EstParams {
     pub og_time_s: f32,
 
     // Home
-    /// 1 = the parameters below, 0 = the first good 3D fix.
+    /// 0 = from GPS, on arming. 1 = the fixed position below: only for the
+    /// simulator, whose home is known; flight firmware refuses it.
     pub home_source: u8,
     pub home_lat_rad: f64,
     pub home_lon_rad: f64,
     /// Above the WGS-84 ellipsoid, m.
     pub home_alt_m: f32,
+    /// Home from GPS: true = on every arming, false = only on the first one
+    /// since the flight core started.
+    pub home_every_arm: bool,
 
     // Constants
     /// Nominal step, s. The vector replays use it; on the target the
@@ -114,7 +118,9 @@ const fn deg(d: f64) -> f32 {
 }
 
 impl EstParams {
-    /// `estimator_params.m` with `environment_params.m`'s home and field.
+    /// `estimator_params.m` with `environment_params.m`'s field. Home is the
+    /// exception: from GPS here, fixed in the models
+    /// (`CoreParams::hil_quad_x_7in`).
     pub const DEFAULT: EstParams = EstParams {
         kp_acc: 1.0,
         kp_mag: 1.0,
@@ -166,10 +172,11 @@ impl EstParams {
         og_vz_tol: 0.3,
         og_alt_tol: 2.0,
         og_time_s: 1.0,
-        home_source: 1,
-        home_lat_rad: core::f64::consts::PI / 180.0 * 47.6062,
-        home_lon_rad: core::f64::consts::PI / 180.0 * -122.3321,
-        home_alt_m: (50.0 + -22.41) as f32,
+        home_source: 0,
+        home_lat_rad: 0.0,
+        home_lon_rad: 0.0,
+        home_alt_m: 0.0,
+        home_every_arm: true,
         dt: 1e-3,
         g: 9.80665,
         isa_t0: 288.15,

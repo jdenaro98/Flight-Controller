@@ -479,6 +479,16 @@ fn flies_other_parameters_after_an_upload() {
     assert_eq!((f.motor_worst, f.modes_differ), (0.0, 0));
 }
 
+/// Home from GPS on arming, as flight firmware has it (`fly --gps-home`).
+#[test]
+fn flies_with_home_from_gps() {
+    let mut p = CoreParams::hil_quad_x_7in();
+    p.est.home_source = 0;
+    let f = fly::fly_with(&mut session(), p, fly::FLIGHT_S, None).unwrap();
+    assert_eq!((f.motor_worst, f.modes_differ), (0.0, 0));
+    assert!(f.landing_dist_m < 1.0 && !f.armed_at_end, "{f:?}");
+}
+
 /// A hex on the board's flight core: geometry, motor count, spin directions.
 #[test]
 fn a_hex_can_be_uploaded() {

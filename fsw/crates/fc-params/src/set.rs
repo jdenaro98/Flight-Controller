@@ -17,8 +17,8 @@ pub struct CoreParams {
 
 impl CoreParams {
     /// What `harness_closed_loop` flies as `quad_x_7in` with its standard
-    /// mission: the model defaults, plus the three values the harness changes
-    /// per vehicle and mission. `hil` board builds run these (M6), whatever
+    /// mission: the model defaults, plus the values the harness changes per
+    /// vehicle and mission. `hil` board builds run these (M6), whatever
     /// `radio.toml` says, because the PC's scripted sticks use the models'
     /// channel order and switch slots. They are only the starting point: `fc-hil`
     /// uploads the parameters of the run it is about to fly (M7).
@@ -27,6 +27,8 @@ impl CoreParams {
     ///   rho/rho_ref * omega_max^2) = 1.0 * 9.80665 / (4 * 15.7940 N), at the
     ///   ISA density of the 50 m home. The hover-thrust estimator's clamps are
     ///   half and twice that.
+    /// - Home: the plant's (`environment_params.m`), not from GPS, so both
+    ///   sides use the same origin.
     /// - `rtl_alt` (`closed_loop_mission.m`): 6 m, to keep the mission short.
     pub fn hil_quad_x_7in() -> Self {
         const HOVER: f32 = 0.15522784;
@@ -36,6 +38,10 @@ impl CoreParams {
         p.ml.hte_min = 0.5 * HOVER;
         p.ml.hte_max = 2.0 * HOVER;
         p.ml.rtl_alt = 6.0;
+        p.est.home_source = 1;
+        p.est.home_lat_rad = core::f64::consts::PI / 180.0 * 47.6062;
+        p.est.home_lon_rad = core::f64::consts::PI / 180.0 * -122.3321;
+        p.est.home_alt_m = (50.0 + -22.41) as f32;
         p
     }
 }

@@ -33,6 +33,7 @@ pub fn upload(port: &mut dyn Port, want: &CoreParams) -> Result<usize> {
     // Found here, a mistake gets a better message than the board's refusal.
     let limits = Limits {
         outputs: fc_params::alloc::MAX_MOTORS as u8,
+        fixed_home: true,
     };
     validate(&want, limits)
         .map_err(|name| Error::Setup(format!("the simulator's {name} can't be flown")))?;

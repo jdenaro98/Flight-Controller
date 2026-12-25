@@ -7,12 +7,12 @@ use fc_params::table::{index_of, Limits, TABLE};
 use fc_params::VehicleParams;
 
 const FLIGHT: ServerConfig = ServerConfig {
-    limits: Limits { outputs: 4 },
+    limits: Limits { outputs: 4, fixed_home: false },
     storage: true,
     no_reboot: false,
 };
 const HIL: ServerConfig = ServerConfig {
-    limits: Limits { outputs: 8 },
+    limits: Limits { outputs: 8, fixed_home: true },
     storage: false,
     no_reboot: true,
 };

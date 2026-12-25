@@ -584,7 +584,7 @@ mod tests {
         let mut defaults = p;
         defaults.cal = CalParams::default();
         let cfg = ServerConfig {
-            limits: Limits { outputs: 4 },
+            limits: Limits { outputs: 4, fixed_home: false },
             storage: true,
             no_reboot: false,
         };

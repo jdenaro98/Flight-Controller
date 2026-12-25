@@ -130,8 +130,9 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `est.gps_vel_timeout_s`, `est.gps_pos_timeout_s` | f32 | s | 1.0, 2.0 | vel_valid / pos_valid drop after this long without a fix |
 | `est.att_std_*`, `est.pos_std_*`, `est.alt_std*` | f32 | | | Uncertainty heuristics (ICD-002) |
 | `est.og_*` | f32 | | | Landed-detector thresholds (placeholder) |
-| `est.home_source` | u8 | | 1 (sim) | 1: home from `est.home_*`; 0: first good 3D GPS fix |
-| `est.home_lat_rad`, `est.home_lon_rad`, `est.home_alt_m` | f64, f64, f32 | rad, m | | Home when home_source = 1 (alt above the ellipsoid) |
+| `est.home_source` | u8 | | 0 (models, HIL: 1) | 0: home from GPS on arming; 1: fixed at `est.home_*`, which flight firmware refuses (ICD-002) |
+| `est.home_every_arm` | bool | | true | Home from GPS on every arming (true) or only on the first one (false). Rust only |
+| `est.home_lat_rad`, `est.home_lon_rad`, `est.home_alt_m` | f64, f64, f32 | rad, m | 0 (models, HIL: the plant's home) | Home when home_source = 1 (alt above the ellipsoid) |
 
 ## SENSOR CALIBRATION (`cal.*`, written by `fc-link cal`)
 | Param | Type | Unit | Notes |
@@ -190,7 +191,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
 
 ## Rust (FW-3)
-`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default. The F767ZI firmware starts from the same and lays the stored parameters on top ("Storage"); the H723ZG firmware has no storage.
+`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. Home is the exception: fixed in the models, from GPS in the Rust defaults. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default. The F767ZI firmware starts from the same and lays the stored parameters on top ("Storage"); the H723ZG firmware has no storage.
 
 ## Storage (M7)
 On the NUCLEO-F767ZI. Read and changed with `fc-link param` or any other ICD-007 "Parameters" client.
@@ -206,7 +207,7 @@ On the NUCLEO-F767ZI. Read and changed with `fc-link param` or any other ICD-007
 
 **States.** A written value is *staged*. *Apply* checks the staged set as a whole and hands it to the control task, which restarts the flight core with it between two steps, only while disarmed. *Save* writes the applied set to flash, only while disarmed. `board.*`, `cal.*` and `rc.map` are read once by drivers, so they take effect at the next boot.
 
-**Checks.** Each value has limits. On apply, and again at boot: 4 or more motors and no more than the board has outputs, unit thrust axes, spin directions ±1, `esc.motor_map` a permutation, no RC channel used twice, known modes in the slots, `batt.v_crit` < `batt.v_low`, the hover thrust inside its clamps, a soft-iron matrix that doesn't flatten the field, and a geometry that gives a mixer.
+**Checks.** Each value has limits. On apply, and again at boot: 4 or more motors and no more than the board has outputs, unit thrust axes, spin directions ±1, `esc.motor_map` a permutation, no RC channel used twice, known modes in the slots, `batt.v_crit` < `batt.v_low`, the hover thrust inside its clamps, a soft-iron matrix that doesn't flatten the field, a geometry that gives a mixer, and `est.home_source` 0 except in HIL builds.
 
 **Flash.** Two 256 KB sectors at the end of the flash (`memory.x`, `PARAMS`). A save appends an image with a CRC behind the last one and never erases, so a power cut during a save leaves the previous set in force. When a sector is full the next save goes to the other one, which was erased at boot. An image holds only what differs from the defaults, under a hash of each name, so firmware updates can add, drop and reorder parameters. The format is in `fsw/crates/fc-params/src/store.rs`. Flashing new firmware keeps the parameters; a full chip erase doesn't.
 

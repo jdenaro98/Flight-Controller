@@ -38,6 +38,8 @@ Pass: the log warns "HIL build (M6)" and only the red LED blinks, fast.
 cd fsw
 cargo run --release -p hil -- fly
 ```
+Add `--gps-home` to take home from GPS on arming, as flight firmware does.
+
 45 s of sim time. Pass: board and PC core within 1e-4 on every motor and step,
 same modes, 0 bad frames, 0 lost bytes, 0 overruns, worst step ≤ 100 µs.
 
