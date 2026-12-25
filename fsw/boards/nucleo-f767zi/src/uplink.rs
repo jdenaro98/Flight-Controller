@@ -19,6 +19,7 @@
 //! its samples; the ring is larger for the 1 kHz `ImuSample` stream.
 
 use crate::memory;
+use crate::params::Request;
 use defmt::info;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::UartRx;
@@ -27,7 +28,10 @@ use embassy_sync::channel::Channel;
 use embassy_time::{with_timeout, Duration, Instant};
 use fc_core::bench::LinkCommand;
 use fc_frame::{Deframer, Frame, UPLINK_WIRE_LEN};
-use fc_msgs::{LinkHeartbeat, Message, MotorTest, MotorTestStop, PropsOffAck, TimeUs};
+use fc_msgs::{
+    LinkHeartbeat, Message, MotorTest, MotorTestStop, ParamCommand, ParamRequest, ParamWrite,
+    PropsOffAck, TimeUs,
+};
 
 /// Uplink commands for the control task, with their arrival time. Deep
 /// enough for a burst of frames between two control steps (~1 ms).
@@ -83,6 +87,15 @@ pub async fn uplink_task(rx: UartRx<'static, Async>) {
                         } else {
                             stats.bad_payloads += 1;
                         }
+                        continue;
+                    }
+                    if let Some(r) = param_request(&f) {
+                        stats.frames += 1;
+                        if crate::params::REQUESTS.try_send(r).is_err() {
+                            stats.dropped += 1;
+                        }
+                        // Like every good frame, it shows the link is alive.
+                        let _ = COMMANDS.try_send((LinkCommand::Heartbeat, t_us));
                         continue;
                     }
                     match command(&f) {
@@ -192,6 +205,16 @@ fn hil_frame(f: &Frame<'_>) -> Option<bool> {
         },
         _ => return None,
     })
+}
+
+/// A parameter frame (M7), for `params.rs`; `None` for anything else.
+fn param_request(f: &Frame<'_>) -> Option<Request> {
+    match f.id {
+        ParamRequest::ID => f.parse().ok().map(Request::Read),
+        ParamWrite::ID => f.parse().ok().map(Request::Write),
+        ParamCommand::ID => f.parse().ok().map(Request::Command),
+        _ => None,
+    }
 }
 
 /// A checked frame as a gate command; `None` if it isn't a known uplink

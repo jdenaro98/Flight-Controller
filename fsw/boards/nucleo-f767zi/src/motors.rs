@@ -38,21 +38,24 @@ use crate::board::{Irqs, MotorPort};
 use crate::memory;
 use crate::timing;
 use crate::BUS;
+use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use defmt::{info, unwrap, warn};
 use embassy_stm32::timer::Channel;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Duration, Instant};
 use fc_drivers::dshot::{self, Crc, BURST_LEN};
+use fc_params::VehicleParams;
 use fc_platform::timing::{cycles_to_us, Window};
 
 /// Physical outputs on TIM1.
 pub const OUTPUTS: usize = 4;
 /// Bit rate. AM32 accepts DShot300 and DShot600.
 pub const SPEED: dshot::Speed = dshot::Speed::DShot600;
-/// ICD-005 `esc.motor_map`: flight-core motor index → output (0 = TIM1 CH1 =
-/// PE9). Moves to fc-params in M7. Fix the motor order here (WP4 checks), not
+/// Default for ICD-005 `esc.motor_map`: flight-core motor index → output
+/// (0 = TIM1 CH1 = PE9). A stored value replaces it (M7). Fix the motor order here (WP4 checks), not
 /// in the mixer.
 ///
 /// Bench 2026-12-05 (F767 harness, `fc-link motor-test`, props off): output 0
@@ -66,8 +69,37 @@ const _: () = assert!(
     dshot::motor_map_ok(&MOTOR_MAP),
     "esc.motor_map must be a permutation"
 );
-/// ICD-005 `prop.idle`: armed output at `motor = 0`. Moves to fc-params in M7.
-pub const IDLE: f32 = 0.05;
+
+/// The parameters this driver uses (ICD-005, M7).
+#[derive(Clone, Copy)]
+struct Config {
+    /// `esc.motor_map`, the entries that can be outputs here.
+    map: [u8; OUTPUTS],
+    /// `prop.idle`: armed output at `motor = 0`.
+    idle: f32,
+}
+
+/// Until [`configure`] runs no output has a motor, so every frame is a stop.
+static CONFIG: Mutex<CriticalSectionRawMutex, Cell<Config>> = Mutex::new(Cell::new(Config {
+    map: [u8::MAX; OUTPUTS],
+    idle: 0.0,
+}));
+
+/// Take `esc.*` and `prop.idle` from `p`. The control task calls it at boot
+/// and when it applies new parameters, always disarmed.
+pub fn configure(p: &VehicleParams) {
+    let mut map = [u8::MAX; OUTPUTS];
+    for (to, from) in map.iter_mut().zip(p.esc.motor_map) {
+        *to = from;
+    }
+    CONFIG.lock(|c| {
+        c.set(Config {
+            map,
+            idle: p.core.alloc.idle,
+        })
+    });
+}
+
 /// No new command for this long → motor stop. One control period (~1.02 ms
 /// with the ICM clock) plus margin for one late step.
 pub const STALE: Duration = Duration::from_micros(1_500);
@@ -112,6 +144,7 @@ pub async fn motor_task(port: MotorPort) {
         c.set_duty_cycle_fully_off();
         c.enable();
     }
+    let cfg = CONFIG.lock(Cell::get);
     let period = pwm.max_duty_cycle();
     let (zero, one) = dshot::bit_compare(period);
     info!(
@@ -120,8 +153,8 @@ pub async fn motor_task(port: MotorPort) {
         period,
         zero,
         one,
-        MOTOR_MAP,
-        IDLE
+        cfg.map,
+        cfg.idle
     );
 
     let mut rx = unwrap!(BUS.actuator.subscribe());
@@ -134,9 +167,10 @@ pub async fn motor_task(port: MotorPort) {
             Ok(update) => {
                 stats.missed += update.missed;
                 stats.armed += u32::from(update.msg.armed);
-                let mut f = dshot::command_frames(&update.msg, &MOTOR_MAP, IDLE);
+                let cfg = CONFIG.lock(Cell::get);
+                let mut f = dshot::command_frames(&update.msg, &cfg.map, cfg.idle);
                 if let Some(i) = TEST_MOTOR.load(Ordering::Acquire).checked_sub(1) {
-                    dshot::stop_all_but(&mut f, &MOTOR_MAP, i as usize);
+                    dshot::stop_all_but(&mut f, &cfg.map, i as usize);
                 }
                 // HIL: the plant on the PC is what this command flies.
                 if cfg!(feature = "hil") {

@@ -22,7 +22,7 @@
 //! - nose east: y negative; nose west: y positive;
 //! - turning the board in yaw leaves z unchanged and |B| roughly constant.
 
-use crate::board::{self, I2c1Device};
+use crate::board::I2c1Device;
 use crate::memory;
 use crate::BUS;
 use defmt::{error, info, warn};
@@ -38,11 +38,11 @@ const STALE: Duration = Duration::from_millis(50);
 const REINIT_AFTER: u32 = 4;
 
 #[embassy_executor::task]
-pub async fn mag_task(i2c: I2c1Device) {
+pub async fn mag_task(i2c: I2c1Device, mag_rot: fc_hal::Rotation) {
     let buf = memory::dma_buffer!([u8; BUF_LEN] = [0; BUF_LEN]);
     let mut mag = Qmc5883l::new(i2c, buf);
     // On the GPS mast, so relative to the body directly (ICD-005 `board.mag_rot`).
-    let r_b_s = board::MAG_ROT.matrix();
+    let r_b_s = mag_rot.matrix();
     let mut stats = Stats::default();
 
     'init: loop {

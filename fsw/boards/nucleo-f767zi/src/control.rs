@@ -49,6 +49,11 @@
 //! idle (no DShot frames, so the ESCs stop). The IWDG keeps running while a
 //! debugger halts the core: hitting a breakpoint resets the board.
 //!
+//! Parameters (M7, `params.rs`): the task starts with the set the boot loaded.
+//! A set applied over the link arrives through `params::take_pending` and
+//! replaces the core, the gate's channels and the motor driver's map between
+//! two steps, while disarmed. The gate doesn't arm while `params::HOLD` is set.
+//!
 //! HIL builds (M6, `hil` feature, ICD-007 "HIL"): the samples come from the
 //! PC (`uplink.rs` → bus), and the core and the gate run on their sim time:
 //! "now" for a step is its `ImuSample.t_us`, uplink commands are stamped with
@@ -67,13 +72,12 @@ use defmt::unwrap;
 use embassy_stm32::peripherals::IWDG;
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_time::{with_timeout, Duration, Instant, Ticker};
+use fc_core::allocation::MixerError;
 use fc_core::bench::{BenchArming, BenchConfig};
-use fc_core::control_loop::{ControlLoop, CoreOutputs, CoreParams};
+use fc_core::control_loop::{ControlLoop, CoreOutputs};
 use fc_core::telemetry::{Due, Telemetry};
+use fc_params::VehicleParams;
 use fc_platform::loop_monitor::LoopMonitor;
-
-/// ICD-005 `frame.num_motors`. Moves to fc-params in M7.
-pub const NUM_MOTORS: u8 = 4;
 
 /// A step longer than this counts as an overrun. Leaves room in the ~1 ms
 /// period for the IMU read, DShot (WP2) and everything at lower priority, and
@@ -104,45 +108,35 @@ static THREAD_HEARTBEAT: AtomicU32 = AtomicU32::new(0);
 /// processed (it would be from an older edge); it isn't recorded.
 const MAX_LATENCY_CYCLES: u32 = timing::CPU_HZ / 1000;
 
-/// The model defaults (7" quad-X placeholders) with this board's radio
-/// layout from `radio.toml`. HIL builds take the simulated vehicle's instead,
-/// radio layout included: the sticks come from the sim's mission script.
-fn core_params() -> CoreParams {
-    #[cfg(feature = "hil")]
-    let p = CoreParams::hil_quad_x_7in();
-    #[cfg(not(feature = "hil"))]
-    let mut p = CoreParams::default();
-    assert_eq!(
-        NUM_MOTORS, p.alloc.num_motors,
-        "no frame preset for this motor count"
-    );
-    #[cfg(not(feature = "hil"))]
-    {
-        p.ml.rc_map = crate::board::RC_MAP;
-        p.ml.mode_slots = crate::board::MODE_SLOTS;
-        p.ml.nav_slots = crate::board::NAV_SLOTS;
-    }
-    p
-}
-
-/// The bench gate reads the arm switch and throttle on the core's channels.
-fn bench_config() -> BenchConfig {
-    BenchConfig::new(&core_params().ml.rc_map, NUM_MOTORS)
+/// The flight core and the bench gate for a parameter set. The gate reads the
+/// arm switch and throttle on the core's channels.
+fn build(p: &VehicleParams) -> Result<(ControlLoop, BenchConfig), MixerError> {
+    let core = ControlLoop::with_params(p.core)?;
+    let gate = BenchConfig::new(&p.core.ml.rc_map, p.core.alloc.num_motors);
+    Ok((core, gate))
 }
 
 #[embassy_executor::task]
-pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG>) {
+pub async fn control_task(
+    mut wdg: IndependentWatchdog<'static, IWDG>,
+    params: VehicleParams,
+) {
     let mut imu = unwrap!(BUS.imu.subscribe());
-    let mut core = unwrap!(ControlLoop::with_params(core_params()).ok());
+    // Checked at boot (`params::load`), so there is a mixer.
+    let (mut core, gate) = unwrap!(build(&params).ok());
+    crate::motors::configure(&params);
+    // What a HIL session starts with: the set applied last (M7).
+    #[cfg(feature = "hil")]
+    let mut params = params;
     let mut mon = LoopMonitor::new(timing::CPU_HZ, STEP_BUDGET_US);
     let mut thread = ThreadWatch::new(Instant::now());
-    let mut bench = BenchArming::new(bench_config());
+    let mut bench = BenchArming::new(gate);
     let mut overran = false;
     let mut telemetry = Telemetry::new();
 
     BUS.actuator.publish(fc_msgs::ActuatorCommand::disarmed(
         Instant::now().as_micros(),
-        NUM_MOTORS,
+        core.params().alloc.num_motors,
     ));
     mon.status(Instant::now().as_micros()); // starts the first window
     let mut next_status = Instant::now() + Duration::from_secs(1);
@@ -156,7 +150,8 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG>) {
     loop {
         let next = with_timeout(IMU_TIMEOUT, imu.next()).await;
         #[cfg(feature = "hil")]
-        hil.apply_control(&mut core, &mut bench, &mut telemetry, &mut overran);
+        hil.apply_control(&params, &mut core, &mut bench, &mut telemetry, &mut overran);
+        bench.hold(crate::params::HOLD.load(Ordering::SeqCst));
         match next {
             Ok(update) => {
                 #[cfg(not(feature = "hil"))]
@@ -232,6 +227,27 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG>) {
             }
         }
 
+        // Parameters (M7): a new set replaces the core between two steps, so
+        // it starts over like at boot. Never while armed (ICD-005 "Rules").
+        let armed = bench.armed() || core.outputs().mode.armed;
+        crate::params::ARMED.store(armed, Ordering::SeqCst);
+        if let Some(new) = crate::params::take_pending() {
+            let ok = !armed
+                && build(&new).is_ok_and(|(mut fresh, gate)| {
+                    fresh.inputs = core.inputs;
+                    core = fresh;
+                    bench.reconfigure(gate);
+                    telemetry = Telemetry::new();
+                    crate::motors::configure(&new);
+                    true
+                });
+            #[cfg(feature = "hil")]
+            if ok {
+                params = new;
+            }
+            crate::params::answer(ok);
+        }
+
         let now = Instant::now();
         if thread.alive(now) {
             wdg.pet();
@@ -298,30 +314,33 @@ impl HilState {
         }
     }
 
-    /// Apply session starts and stops from the uplink. A start rebuilds the
-    /// core, the gate and the telemetry decimation (boot state); a stop
+    /// Apply session starts and stops from the uplink. Both rebuild the core,
+    /// the gate and the telemetry decimation (boot state); a stop also
     /// commands the motors off.
     fn apply_control(
         &mut self,
+        params: &VehicleParams,
         core: &mut ControlLoop,
         bench: &mut BenchArming,
         telemetry: &mut Telemetry,
         overran: &mut bool,
     ) {
         while let Ok(c) = crate::hil::CONTROL.try_receive() {
+            // Both leave the core and the gate in their boot state, so nothing
+            // stays armed after a run that ended in the air. The set was
+            // built once already, when it was applied.
+            let (fresh, gate) = unwrap!(build(params).ok());
+            *core = fresh;
+            *bench = BenchArming::new(gate);
+            *telemetry = Telemetry::new();
+            *overran = false;
             match c {
-                crate::hil::Control::Start => {
-                    *core = unwrap!(ControlLoop::with_params(core_params()).ok());
-                    *bench = BenchArming::new(bench_config());
-                    *telemetry = Telemetry::new();
-                    *overran = false;
-                    *self = Self::new();
-                }
+                crate::hil::Control::Start => *self = Self::new(),
                 crate::hil::Control::Stop => {
                     crate::motors::set_test_motor(None);
                     BUS.actuator.publish(fc_msgs::ActuatorCommand::disarmed(
                         self.sim_us,
-                        NUM_MOTORS,
+                        core.params().alloc.num_motors,
                     ));
                     crate::motors::command_published(timing::now());
                 }

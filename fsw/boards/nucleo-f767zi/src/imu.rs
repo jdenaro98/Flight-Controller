@@ -28,7 +28,7 @@
 //! measured then, and samples are published with `valid = false` until it is
 //! known.
 
-use crate::board::{self, ImuBus};
+use crate::board::ImuBus;
 use crate::memory;
 use crate::timing;
 use crate::BUS;
@@ -41,7 +41,7 @@ use fc_drivers::gyro_bias::GyroBias;
 use fc_drivers::icm42688::{
     self, FifoPacket, Icm42688, BUF_LEN, DECIMATION, MAX_FIFO_PACKETS, WINDOW_MID_US,
 };
-use fc_hal::rotation::sensor_to_body;
+use fc_hal::rotation::{sensor_to_body, Rotation};
 use fc_platform::timing::{cycles_to_us, Periods, Window};
 
 /// No INT1 edge for this long means the chip stopped (3 missed samples).
@@ -62,12 +62,12 @@ const NOMINAL_CYCLES: u32 = timing::CPU_HZ / 1000;
 static REPORT: Signal<CriticalSectionRawMutex, Stats> = Signal::new();
 
 #[embassy_executor::task]
-pub async fn imu_task(bus: ImuBus) {
+pub async fn imu_task(bus: ImuBus, rot_b_brd: Rotation, imu_rot: Rotation) {
     let ImuBus { spi, cs, mut int1 } = bus;
     let buf = memory::dma_buffer!([u8; BUF_LEN] = [0; BUF_LEN]);
     let dev = defmt::unwrap!(ExclusiveDevice::new_no_delay(spi, cs));
     let mut imu = Icm42688::new(dev, buf);
-    let r_b_s = sensor_to_body(board::ROT_B_BRD, board::IMU_ROT);
+    let r_b_s = sensor_to_body(rot_b_brd, imu_rot);
 
     let mut bias = GyroBias::new(BIAS_SAMPLES, BIAS_MAX_SPREAD_RADPS);
     let mut stats = Stats::default();
