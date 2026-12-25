@@ -2,9 +2,10 @@
 //! bus and DMA stream, and the interrupt priority plan. It matches
 //! `hw/nucleo-h723zg/FlightController.ioc`; change both together.
 //!
-//! Nothing outside this module names a pin or a DMA stream. [`Board::new`]
+//! Nothing outside this module names a pin. [`new`]
 //! consumes all of `embassy_stm32::Peripherals`, so drivers can only get
-//! hardware from the [`Board`] it returns.
+//! hardware from the [`Board`] it returns. The rest of the firmware is shared
+//! (`crates/fc-firmware`).
 //!
 //! | Function | Peripheral | Pins | Header | DMA |
 //! |---|---|---|---|---|
@@ -32,78 +33,36 @@
 //! Do not use: PA1, PA2, PA7, PC1, PC4, PC5, PG11, PG13, PB13 (Ethernet RMII),
 //! PC13 (user button), PA9/PA10 (USB VBUS/ID), PB3 (SWO), PH0/PH1 (HSE).
 
-use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, OutputType, Pull, Speed};
 use embassy_stm32::i2c::{self, I2c};
-use embassy_stm32::interrupt::{self, InterruptExt, Priority};
-use embassy_stm32::mode::Async;
+use embassy_stm32::interrupt::{self, InterruptExt};
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::CountingMode;
 use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
-use embassy_stm32::usart::{self, Uart, UartRx, UartTx};
+use embassy_stm32::usart::{self, Uart};
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_stm32::{bind_interrupts, dma, peripherals, Config, Peri, Peripherals};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
+use fc_drivers::dshot::motor_map_ok;
+use fc_firmware::{
+    prio, Board, BoardConfig, GpsPort, ImuBus, ImuEdgeStamp, Leds, MotorPort, GPS_BAUD, I2C1_HZ,
+    LINK_BAUD, MOTOR_OUTPUTS, RC_BAUD,
+};
+use fc_hal::Rotation;
 
 /// SPI1 clock for the ICM-42688-P (max 24 MHz). SPI1's kernel clock is PLL1_Q
 /// = 130 MHz, and 130 / 8 = 16.25 MHz exactly, so the prescaler is /8 whichever
 /// way embassy rounds.
-pub const IMU_SPI_HZ: u32 = 16_250_000;
-/// u-blox M10 link. The WS-M181 ships at 115200 (bench 2026-10-30); `gps.rs`
-/// finds whatever rate it's at and moves it here. NAV-PVT at 10 Hz is ~1 kB/s,
-/// under 10 % of this.
-pub const GPS_BAUD: u32 = 115_200;
-pub const I2C1_HZ: u32 = 400_000;
-/// ST-LINK virtual COM port. 130 MHz / 2 Mbaud = 65 exactly, so no baud
-/// error. Raised from 921600 in FW-2 WP5: the 1 kHz `ActuatorCommand` stream
-/// didn't fit (ICD-007 "Link budget"). `fc-link --baud` must match.
-pub const LINK_BAUD: u32 = 2_000_000;
-/// CRSF from the ELRS receiver. 130 MHz / 420000 = 309.5, so BRR 310 and
-/// 0.16 % error, well inside the receiver's tolerance.
-pub const RC_BAUD: u32 = 420_000;
-// RC_MAP (ICD-005 `rc.map`), MODE_SLOTS and NAV_SLOTS from radio.toml
-// (build.rs). Change that file, not the driver, if the radio's channel order
-// or switch layout differs. Moves to fc-params in M7.
-include!(concat!(env!("OUT_DIR"), "/radio_config.rs"));
-/// No channels frame for this long: `RcInput.valid` goes false (FW-2 "Done
-/// when" item 4). ELRS sends channels at 50-500 Hz, so this is 5+ packets.
-pub const RC_TIMEOUT_US: u64 = 100_000;
-
-/// Interrupt priorities. The H723 has 4 priority bits; P0 is the highest.
-/// Short ISRs that only capture a timestamp or wake a task sit above the
-/// executors they wake, so a busy executor never delays them.
-///
-/// | Priority | Vector | Use |
-/// |---|---|---|
-/// | P0 | | Free |
-/// | P1 | EXTI15_10 | IMU INT1 timestamp (PD15); GPS PPS (PE10) shares the vector |
-/// | P2 | DMA1/DMA2 streams | Transfer complete, set via `Config::dma_interrupt_priority`. DMA2 S0 is the DShot burst (FW-2 WP2); TIM1 itself raises no interrupt |
-/// | P3 | TIM8_BRK_TIM12 | embassy time driver (TIM12; TIM8's break IRQ shares the vector, unused) |
-/// | P5 | CEC | IMU executor (`InterruptExecutor`): IMU task, control loop (FW-2 WP1) and motor output (WP2). CEC is otherwise unused |
-/// | P7 | USART1, USART2, USART3, I2C1_EV, I2C1_ER | RC, GPS, engineering link (uplink RX, FW-2 WP4), compass, baro: low rate, must not jitter the IMU path |
-/// | thread | | RC, GPS, mag, baro, telemetry, uplink, housekeeping tasks |
-pub mod prio {
-    use super::Priority;
-
-    pub const IMU_INT: Priority = Priority::P1;
-    pub const DMA: Priority = Priority::P2;
-    pub const TIME_DRIVER: Priority = Priority::P3;
-    pub const IMU_EXECUTOR: Priority = Priority::P5;
-    pub const SLOW_IO: Priority = Priority::P7;
-}
-
+const IMU_SPI_HZ: u32 = 16_250_000;
 /// How the IMU chip sits on the board (ICD-005 `board.imu_rot`, `R_Brd_S`).
 /// Bench mounting: breakout flat, chip face up, the module's X arrow pointing
 /// forward. The chip's z then points up and its y left, which is FRD rotated
 /// 180° about x. Confirm with the sign checks (FW-1 "Done when" item 3) and
 /// change this, not the driver, if the breakout is mounted differently.
-pub const IMU_ROT: fc_hal::Rotation = fc_hal::Rotation::Roll180;
+const IMU_ROT: Rotation = Rotation::Roll180;
 /// How the board sits in the airframe (ICD-005 `board.rot_b_brd`, `R_B_Brd`).
-/// Moves to fc-params in M7.
-pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
+const ROT_B_BRD: Rotation = Rotation::None;
 
 /// How the compass sits relative to the body (ICD-005 `board.mag_rot`, `R_B_S`
 /// for mag instance 0). The QMC5883L is on the GPS mast, so this is relative to
@@ -116,22 +75,33 @@ pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
 /// arrow points north and turns the right way (no mirror) for east. The chip's
 /// z already points down. So the chip's x and y point backward and left:
 /// yaw 180°.
-pub const MAG_ROT: fc_hal::Rotation = fc_hal::Rotation::Yaw180;
+const MAG_ROT: Rotation = Rotation::Yaw180;
 
-/// The vector the IMU executor runs on. Any vector whose peripheral is unused works.
-pub const IMU_EXECUTOR_IRQ: interrupt::Interrupt = interrupt::CEC;
+/// Default for ICD-005 `esc.motor_map`: flight-core motor index → output
+/// (0 = TIM1 CH1 = PE9). Fix the motor order here (WP4 checks), not in the
+/// mixer.
+///
+/// Bench 2026-11-11: the 4-in-1's ESC1-4 pads are Betaflight order (1 RR,
+/// 2 FR, 3 RL, 4 FL) wired to TIM1 CH1-4, so ICD-005 motor 1 (FR) is output 1
+/// (ESC2), 2 (RL) output 2 (ESC3), 3 (FL) output 3 (ESC4), 4 (RR) output 0
+/// (ESC1). Spin directions matched ICD-005 with no reversal.
+const MOTOR_MAP: [u8; MOTOR_OUTPUTS] = [1, 2, 3, 0];
+const _: () = assert!(
+    motor_map_ok(&MOTOR_MAP),
+    "esc.motor_map must be a permutation"
+);
 
-/// I2C1 as the board hands it out.
-pub type I2c1 = I2c<'static, Async, i2c::Master>;
-/// I2C1 behind an async mutex, so the compass (WP6) and the baro (WP6b) each
-/// get their own [`I2c1Device`]. A transfer holds the lock until it finishes.
-pub type I2c1Bus = Mutex<CriticalSectionRawMutex, I2c1>;
-/// One device's handle on [`I2c1Bus`]; implements `embedded_hal_async::i2c::I2c`.
-pub type I2c1Device = I2cDevice<'static, CriticalSectionRawMutex, I2c1>;
+pub const CONFIG: BoardConfig = BoardConfig {
+    name: "NUCLEO-H723ZG",
+    rot_b_brd: ROT_B_BRD,
+    imu_rot: IMU_ROT,
+    mag_rot: MAG_ROT,
+    motor_map: MOTOR_MAP,
+};
 
-bind_interrupts!(pub struct Irqs {
+bind_interrupts!(struct Irqs {
     // The edge stamp first, while the IMU line's pending bit is still set.
-    EXTI15_10 => crate::timing::ImuEdgeStamp, exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
+    EXTI15_10 => ImuEdgeStamp<15>, exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
     USART1 => usart::InterruptHandler<peripherals::USART1>;
     USART2 => usart::InterruptHandler<peripherals::USART2>;
     USART3 => usart::InterruptHandler<peripherals::USART3>;
@@ -145,7 +115,6 @@ bind_interrupts!(pub struct Irqs {
     DMA1_STREAM5 => dma::InterruptHandler<peripherals::DMA1_CH5>;
     DMA1_STREAM6 => dma::InterruptHandler<peripherals::DMA1_CH6>;
     DMA1_STREAM7 => dma::InterruptHandler<peripherals::DMA1_CH7>;
-    DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
     DMA2_STREAM2 => dma::InterruptHandler<peripherals::DMA2_CH2>;
     DMA2_STREAM3 => dma::InterruptHandler<peripherals::DMA2_CH3>;
 });
@@ -180,7 +149,7 @@ pub fn config() -> Config {
 }
 
 /// Apply the [`prio`] table to the vectors embassy doesn't set itself. Call
-/// after [`Board::new`] and before starting the executors.
+/// after [`new`] and before `fc_firmware::run`.
 pub fn set_irq_priorities() {
     interrupt::EXTI15_10.set_priority(prio::IMU_INT);
     interrupt::TIM8_BRK_TIM12.set_priority(prio::TIME_DRIVER);
@@ -189,32 +158,6 @@ pub fn set_irq_priorities() {
     interrupt::USART3.set_priority(prio::SLOW_IO);
     interrupt::I2C1_EV.set_priority(prio::SLOW_IO);
     interrupt::I2C1_ER.set_priority(prio::SLOW_IO);
-}
-
-pub struct Leds {
-    pub green: Output<'static>,  // LD1
-    pub yellow: Output<'static>, // LD2
-    pub red: Output<'static>,    // LD3
-}
-
-/// ICM-42688-P on SPI1, software chip select, data-ready on INT1.
-pub struct ImuBus {
-    pub spi: Spi<'static, Async, spi::mode::Master>,
-    pub cs: Output<'static>,
-    pub int1: ExtiInput<'static, Async>,
-}
-
-/// u-blox M10 on USART2, with the optional PPS wire.
-pub struct GpsPort {
-    pub uart: Uart<'static, Async>,
-    pub pps: ExtiInput<'static, Async>,
-}
-
-/// The four ESC outputs: TIM1 as a 600 kHz PWM (one period per DShot bit)
-/// on CH1-CH4, and the DMA stream that feeds it. `motors.rs` drives it.
-pub struct MotorPort {
-    pub pwm: SimplePwm<'static, peripherals::TIM1>,
-    pub dma: Peri<'static, peripherals::DMA2_CH0>,
 }
 
 /// Peripherals and pins reserved for later milestones, not yet configured.
@@ -268,131 +211,114 @@ pub struct Spare {
     ),
 }
 
-pub struct Board {
-    pub leds: Leds,
-    pub imu: ImuBus,
-    pub gps: GpsPort,
-    /// Shared by the QMC5883 compass (0x0D or 0x2C) and the BMP388 (0x76 or 0x77).
-    /// Wrap it in an [`I2c1Bus`] to share it.
-    pub i2c1: I2c1,
-    /// Engineering link out over the ST-LINK VCP.
-    pub link_tx: UartTx<'static, Async>,
-    /// Engineering link in (PC → board commands, FW-2 WP4). `uplink.rs`
-    /// turns it into a ring-buffered reader.
-    pub link_rx: UartRx<'static, Async>,
-    /// Independent watchdog, configured but not started; the control task
-    /// starts and feeds it (`control.rs`).
-    pub watchdog: IndependentWatchdog<'static, peripherals::IWDG1>,
-    pub motors: MotorPort,
-    /// ELRS receiver on USART1 (CRSF). `rc.rs` drives it.
-    pub rc: Uart<'static, Async>,
-    pub spare: Spare,
-}
+/// Configure everything the firmware uses.
+pub fn new(p: Peripherals) -> (Board, Spare) {
+    let leds = Leds {
+        green: Output::new(p.PB0, Level::Low, Speed::Low),
+        yellow: Output::new(p.PE1, Level::Low, Speed::Low),
+        red: Output::new(p.PB14, Level::Low, Speed::Low),
+    };
 
-impl Board {
-    pub fn new(p: Peripherals) -> Self {
-        let leds = Leds {
-            green: Output::new(p.PB0, Level::Low, Speed::Low),
-            yellow: Output::new(p.PE1, Level::Low, Speed::Low),
-            red: Output::new(p.PB14, Level::Low, Speed::Low),
-        };
+    let mut imu_spi_cfg = spi::Config::default();
+    imu_spi_cfg.frequency = Hertz(IMU_SPI_HZ);
+    imu_spi_cfg.mode = spi::MODE_3; // ICM-42688 supports modes 0 and 3
+    imu_spi_cfg.gpio_speed = Speed::VeryHigh;
+    let imu = ImuBus {
+        spi: Spi::new(
+            p.SPI1,
+            p.PA5,
+            p.PB5,
+            p.PA6,
+            p.DMA1_CH0,
+            p.DMA1_CH1,
+            Irqs,
+            imu_spi_cfg,
+        ),
+        cs: Output::new(p.PD14, Level::High, Speed::VeryHigh), // deselected
+        // Pull-down keeps an unwired INT1 quiet; the ICM drives it push-pull.
+        int1: ExtiInput::new(p.PD15, p.EXTI15, Pull::Down, Irqs),
+    };
 
-        let mut imu_spi_cfg = spi::Config::default();
-        imu_spi_cfg.frequency = Hertz(IMU_SPI_HZ);
-        imu_spi_cfg.mode = spi::MODE_3; // ICM-42688 supports modes 0 and 3
-        imu_spi_cfg.gpio_speed = Speed::VeryHigh;
-        let imu = ImuBus {
-            spi: Spi::new(
-                p.SPI1,
-                p.PA5,
-                p.PB5,
-                p.PA6,
-                p.DMA1_CH0,
-                p.DMA1_CH1,
-                Irqs,
-                imu_spi_cfg,
-            ),
-            cs: Output::new(p.PD14, Level::High, Speed::VeryHigh), // deselected
-            // Pull-down keeps an unwired INT1 quiet; the ICM drives it push-pull.
-            int1: ExtiInput::new(p.PD15, p.EXTI15, Pull::Down, Irqs),
-        };
-
-        let mut gps_cfg = usart::Config::default();
-        gps_cfg.baudrate = GPS_BAUD;
-        let gps = GpsPort {
-            uart: Uart::new(
-                p.USART2, p.PD6, p.PD5, p.DMA1_CH2, p.DMA1_CH3, Irqs, gps_cfg,
-            )
-            .unwrap(),
-            pps: ExtiInput::new(p.PE10, p.EXTI10, Pull::Down, Irqs),
-        };
-
-        // The breakouts carry their own pull-ups; the internal ones are too
-        // weak for 400 kHz anyway.
-        let mut i2c_cfg = i2c::Config::default();
-        i2c_cfg.frequency = Hertz(I2C1_HZ);
-        i2c_cfg.scl_pullup = false;
-        i2c_cfg.sda_pullup = false;
-        // A stuck bus or missing device fails in ms instead of the 1 s default.
-        i2c_cfg.timeout = embassy_time::Duration::from_millis(10);
-        let i2c1 = I2c::new(p.I2C1, p.PB8, p.PB9, p.DMA1_CH5, p.DMA1_CH6, Irqs, i2c_cfg);
-
-        let mut link_cfg = usart::Config::default();
-        link_cfg.baudrate = LINK_BAUD;
-        // The pull-up keeps RX idle if the ST-LINK leaves it floating.
-        link_cfg.rx_pull = Pull::Up;
-        let (link_tx, link_rx) = Uart::new(
-            p.USART3, p.PD9, p.PD8, p.DMA1_CH4, p.DMA1_CH7, Irqs, link_cfg,
+    let mut gps_cfg = usart::Config::default();
+    gps_cfg.baudrate = GPS_BAUD;
+    let gps = GpsPort {
+        uart: Uart::new(
+            p.USART2, p.PD6, p.PD5, p.DMA1_CH2, p.DMA1_CH3, Irqs, gps_cfg,
         )
-        .unwrap()
-        .split();
+        .unwrap(),
+        pps: ExtiInput::new(p.PE10, p.EXTI10, Pull::Down, Irqs),
+    };
 
-        let watchdog = IndependentWatchdog::new(p.IWDG1, crate::control::WATCHDOG_TIMEOUT_US);
+    // The breakouts carry their own pull-ups; the internal ones are too
+    // weak for 400 kHz anyway.
+    let mut i2c_cfg = i2c::Config::default();
+    i2c_cfg.frequency = Hertz(I2C1_HZ);
+    i2c_cfg.scl_pullup = false;
+    i2c_cfg.sda_pullup = false;
+    // A stuck bus or missing device fails in ms instead of the 1 s default.
+    i2c_cfg.timeout = embassy_time::Duration::from_millis(10);
+    let i2c1 = I2c::new(p.I2C1, p.PB8, p.PB9, p.DMA1_CH5, p.DMA1_CH6, Irqs, i2c_cfg);
 
-        // Push-pull, starting low; the motor task enables the channels at
-        // compare 0, so the lines stay low until the first frame.
-        let motors = MotorPort {
-            pwm: SimplePwm::new(
-                p.TIM1,
-                Some(PwmPin::new(p.PE9, OutputType::PushPull)),
-                Some(PwmPin::new(p.PE11, OutputType::PushPull)),
-                Some(PwmPin::new(p.PE13, OutputType::PushPull)),
-                Some(PwmPin::new(p.PE14, OutputType::PushPull)),
-                Hertz(crate::motors::SPEED.bit_rate_hz()),
-                CountingMode::EdgeAlignedUp,
-            ),
-            dma: p.DMA2_CH0,
-        };
+    // USART3 runs from APB1 = 130 MHz, and 130 MHz / 2 Mbaud = 65 exactly, so
+    // no baud error.
+    let mut link_cfg = usart::Config::default();
+    link_cfg.baudrate = LINK_BAUD;
+    // The pull-up keeps RX idle if the ST-LINK leaves it floating.
+    link_cfg.rx_pull = Pull::Up;
+    let (link_tx, link_rx) = Uart::new(
+        p.USART3, p.PD9, p.PD8, p.DMA1_CH4, p.DMA1_CH7, Irqs, link_cfg,
+    )
+    .unwrap()
+    .split();
 
-        // CRSF is 8N1, not inverted. The pull-up keeps an unplugged receiver's
-        // line idle instead of floating into framing errors.
-        let mut rc_cfg = usart::Config::default();
-        rc_cfg.baudrate = RC_BAUD;
-        rc_cfg.rx_pull = Pull::Up;
-        let rc = Uart::new(p.USART1, p.PB7, p.PB6, p.DMA2_CH3, p.DMA2_CH2, Irqs, rc_cfg).unwrap();
+    let watchdog = IndependentWatchdog::new(p.IWDG1, fc_firmware::WATCHDOG_TIMEOUT_US);
 
-        let spare = Spare {
-            motors_b: (p.TIM8, p.PC6, p.PC7, p.PC8, p.PC9),
-            gcs_radio: (p.UART4, p.PD1, p.PD0),
-            vtx_osd: (p.UART7, p.PE8, p.PE7),
-            esc_telemetry: (p.UART5, p.PC12, p.PD2),
-            battery_adc: (p.ADC1, p.PA3, p.PC0),
-            usb: (p.USB_OTG_HS, p.PA11, p.PA12),
-            spi4: (p.SPI4, p.PE2, p.PE5, p.PE6),
-            dma2: (p.DMA2_CH1, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7),
-        };
+    // Push-pull, starting low; the motor task enables the channels at
+    // compare 0, so the lines stay low until the first frame.
+    let motors = MotorPort {
+        pwm: SimplePwm::new(
+            p.TIM1,
+            Some(PwmPin::new(p.PE9, OutputType::PushPull)),
+            Some(PwmPin::new(p.PE11, OutputType::PushPull)),
+            Some(PwmPin::new(p.PE13, OutputType::PushPull)),
+            Some(PwmPin::new(p.PE14, OutputType::PushPull)),
+            Hertz(fc_firmware::DSHOT_SPEED.bit_rate_hz()),
+            CountingMode::EdgeAlignedUp,
+        ),
+        dma: p.DMA2_CH0,
+    };
 
-        Self {
-            leds,
-            imu,
-            gps,
-            i2c1,
-            link_tx,
-            link_rx,
-            watchdog,
-            motors,
-            rc,
-            spare,
-        }
-    }
+    // CRSF is 8N1, not inverted. The pull-up keeps an unplugged receiver's
+    // line idle instead of floating into framing errors.
+    // 130 MHz / 420000 = 309.5, so BRR 310 and 0.16 % error, well inside the
+    // receiver's tolerance.
+    let mut rc_cfg = usart::Config::default();
+    rc_cfg.baudrate = RC_BAUD;
+    rc_cfg.rx_pull = Pull::Up;
+    let rc = Uart::new(p.USART1, p.PB7, p.PB6, p.DMA2_CH3, p.DMA2_CH2, Irqs, rc_cfg).unwrap();
+
+    let spare = Spare {
+        motors_b: (p.TIM8, p.PC6, p.PC7, p.PC8, p.PC9),
+        gcs_radio: (p.UART4, p.PD1, p.PD0),
+        vtx_osd: (p.UART7, p.PE8, p.PE7),
+        esc_telemetry: (p.UART5, p.PC12, p.PD2),
+        battery_adc: (p.ADC1, p.PA3, p.PC0),
+        usb: (p.USB_OTG_HS, p.PA11, p.PA12),
+        spi4: (p.SPI4, p.PE2, p.PE5, p.PE6),
+        dma2: (p.DMA2_CH1, p.DMA2_CH4, p.DMA2_CH5, p.DMA2_CH6, p.DMA2_CH7),
+    };
+
+    let board = Board {
+        leds,
+        imu,
+        gps,
+        i2c1,
+        link_tx,
+        link_rx,
+        watchdog,
+        motors,
+        rc,
+        flash: p.FLASH,
+    };
+    (board, spare)
 }

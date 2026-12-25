@@ -51,7 +51,7 @@ fc-link asks you to type `props off`, then waits for you to arm with the switch 
 | 3 | front left | CW |
 | 4 | rear right | CW |
 
-- Wrong motor turns: fix `MOTOR_MAP` in the board's `src/motors.rs` (ICD-005 `esc.motor_map`), not the wiring or the mixer. Current values: F767 `fsw/boards/nucleo-f767zi/src/motors.rs` `[2, 3, 0, 1]` (2026-12-05: out0 PE9/D6 front left, out1 PE11/D5 rear right, out2 PE13/D3 front right, out3 PE14/D38 rear left); H723 `fsw/boards/nucleo-h723zg/src/motors.rs` `[1, 2, 3, 0]` (2026-11-11).
+- Wrong motor turns: fix `MOTOR_MAP` in the board's `src/board.rs` (ICD-005 `esc.motor_map`), not the wiring or the mixer. Current values: F767 `fsw/boards/nucleo-f767zi/src/board.rs` `[2, 3, 0, 1]` (2026-12-05: out0 PE9/D6 front left, out1 PE11/D5 rear right, out2 PE13/D3 front right, out3 PE14/D38 rear left); H723 `fsw/boards/nucleo-h723zg/src/board.rs` `[1, 2, 3, 0]` (2026-11-11).
 - Wrong direction: reverse it in the AM32 configurator, or swap two of that motor's three wires.
 
 Ctrl-C in fc-link sends `MotorTestStop`: the test ends at once and the gate stays armed at idle (as does `q`). Killing fc-link any other way (closing the terminal, unplugging USB) stops the uplink, so a running test disarms within 500 ms (`DisarmedLinkTimeout`). Halting the debugger resets the board through the watchdog, and the outputs go quiet.

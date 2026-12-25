@@ -22,8 +22,8 @@ Rust releases. The version above is the last one the firmware was built with.
 
 ## Firmware dependencies
 
-Direct dependencies of the NUCLEO-H723ZG firmware (`fsw/boards/nucleo-h723zg`),
-as locked in `fsw/Cargo.lock`:
+Direct dependencies of the firmware (`fsw/crates/fc-firmware` and the board
+crates in `fsw/boards/`), as locked in `fsw/Cargo.lock`:
 
 | Crate | Version | Purpose | License |
 |---|---|---|---|

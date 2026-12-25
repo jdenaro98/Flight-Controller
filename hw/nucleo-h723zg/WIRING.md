@@ -96,7 +96,7 @@ I2C1 needs pull-ups to 3.3 V, and the Nucleo has none on PB8/PB9.
 
 - **TX/RX cross over**, as with the GPS. If `rc:` logs "nothing from the receiver", swap these two first.
 - The receiver's UART is 3.3 V logic, so no level shifting is needed.
-- Bench-verified 2026-11-12: ELRS 250 Hz (~243 channel frames/s), LQ 100 %, no UART errors. Arm is AUX1 (channel 5); the rest of the channel assignment is `RC_MAP` in `board.rs`.
+- Bench-verified 2026-11-12: ELRS 250 Hz (~243 channel frames/s), LQ 100 %, no UART errors. Arm is AUX1 (channel 5); the rest of the channel assignment is `fsw/crates/fc-firmware/radio.toml`.
 
 ## Don't wire to these
 | Pins | Used by |

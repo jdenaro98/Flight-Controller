@@ -26,7 +26,7 @@ This is where "swap the hardware" happens. Sim and target load the same paramete
 | 4 | `ROT_ROLL_180` | 10 | `ROT_PITCH_90` |
 | 5 | `ROT_ROLL_180_YAW_90` | 11 | `ROT_PITCH_270` |
 
-NUCLEO-H723ZG bench setup (2026-11-03): `board.imu_rot = ROT_ROLL_180` (breakout flat, chip face up, X arrow forward), `board.rot_b_brd = ROT_NONE`; constants in `fsw/boards/nucleo-h723zg/src/board.rs` until parameters exist (M7). Bench-checked 2026-11-22 (FW-3 WP8): with the chip face up, attitude signs are right and flat reads ±3°; held chip face down it reads inverted (roll ≈ 175°), as it should.
+NUCLEO-H723ZG bench setup (2026-11-03): `board.imu_rot = ROT_ROLL_180` (breakout flat, chip face up, X arrow forward), `board.rot_b_brd = ROT_NONE`; the defaults in `fsw/boards/nucleo-h723zg/src/board.rs`. Bench-checked 2026-11-22 (FW-3 WP8): with the chip face up, attitude signs are right and flat reads ±3°; held chip face down it reads inverted (roll ≈ 175°), as it should.
 
 ## FRAME (geometry and mass)
 | Param | Type | Unit | Example (5" quad-X) | Notes |
@@ -71,7 +71,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 |-------|------|---------|-------|
 | `esc.protocol` | enum | DSHOT600 | PWM, ONESHOT125, DSHOT150/300/600 |
 | `esc.bidir` | bool | true | Bidirectional DShot for RPM |
-| `esc.motor_map` | [u8;8] | [0,1,2,3] | Flight-core motor index -> physical output. NUCLEO bench, `MOTOR_MAP` in the board's `motors.rs`: F767 [2, 3, 0, 1] (2026-12-05); H723 [1, 2, 3, 0] (FW-2 WP4, ESC pads in Betaflight order) |
+| `esc.motor_map` | [u8;8] | [0,1,2,3] | Flight-core motor index -> physical output. NUCLEO bench, `MOTOR_MAP` in the board's `board.rs`: F767 [2, 3, 0, 1] (2026-12-05); H723 [1, 2, 3, 0] (FW-2 WP4, ESC pads in Betaflight order) |
 | `esc.pwm_min_us`, `esc.pwm_max_us` | u16 | 1000, 2000 | PWM only |
 | `esc.pole_pairs` | u8 | 7 | For RPM conversion |
 
@@ -146,14 +146,14 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 - The board only applies them (`fc_calib::Correction`, in the IMU and compass tasks of the F767ZI firmware). The samples on the topics and on the link are calibrated (ICD-001). A PC tool finds the values: it undoes the present calibration on the samples it receives (`fc_calib::fit`), fits, and stores the result as parameters. No extra link messages.
 - They take effect at the next boot; `fc-link cal` restarts the board itself.
 - The gyro bias isn't a parameter. It is measured in the first still second of every boot, which is more accurate than a stored value.
-- Not covered: temperature, and the field of the motor currents. The H723ZG firmware doesn't apply `cal.*`.
+- Not covered: temperature, and the field of the motor currents. The H723ZG firmware applies `cal.*` but can't store it yet ("Storage").
 - Bench procedure: `docs/bench-calibration.md`.
 
 ## RC
 | Param | Type | Notes |
 |-------|------|-------|
 | `rc.protocol` | enum | CRSF, SBUS, ... |
-| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, nav switch (0 = no nav switch). Default [1..7] (AERT). Sim: `ml.rc_map`. NUCLEO: [1, 2, 4, 3, 5, 7, 8] (EdgeTX AETR, mode switch AUX3, nav switch AUX4) from `fsw/boards/nucleo-h723zg/radio.toml`, which also sets `mode_slots` and `nav_slots` |
+| `rc.map` | [u8;7] | Channel (1..16) for roll, pitch, yaw, throttle, arm switch, mode switch, nav switch (0 = no nav switch). Default [1..7] (AERT). Sim: `ml.rc_map`. NUCLEO: [1, 2, 4, 3, 5, 7, 8] (EdgeTX AETR, mode switch AUX3, nav switch AUX4) from `fsw/crates/fc-firmware/radio.toml`, which also sets `mode_slots` and `nav_slots` |
 | `rc.rates` | struct | Stick-to-rate curves for acro: `ml.acro_rate_max` [600, 600, 400] °/s and `ml.acro_expo` 0.4 per axis |
 
 ## MODE LOGIC (`ml`, `models/fsw/mode_logic_params.m`; ICD-003 Mode logic)
@@ -191,7 +191,7 @@ Allocation reads `frame.num_motors`, `motor_pos_b`, `motor_axis_b`, `motor_dir`,
 | `kp0`, `dterm_lpf_hz` | from `rate` | The flying kp (gain bound) and D-term filter (margin prediction) |
 
 ## Rust (FW-3)
-`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. Home is the exception: fixed in the models, from GPS in the Rust defaults. On the NUCLEO, `fsw/boards/nucleo-h723zg/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default. The F767ZI firmware starts from the same and lays the stored parameters on top ("Storage"); the H723ZG firmware has no storage.
+`fc-params` has one struct per group (`EstParams`, `RateParams`, `AttParams`, `PosParams`, `AllocParams`, `MlParams`), with defaults typed in from the `*_params.m` files (7" quad-X placeholders). The `defaults_match_model_params` tests in `fc-core/tests/*_vectors.rs` load each vector set's params JSON and fail if a Rust default differs from the model's, so the two can't drift silently. Home is the exception: fixed in the models, from GPS in the Rust defaults. On the boards, `fsw/crates/fc-firmware/radio.toml` (build time, `build.rs`) overrides `rc_map` [1, 2, 4, 3, 5, 7, 8], `mode_slots` [2, 2, 1] (ANGLE, ANGLE, ACRO) and `nav_slots` [0, 4, 5]. Everything else is the default. The F767ZI firmware lays the stored parameters on top ("Storage"). The H723ZG firmware takes changes over the link too, but has no storage yet, so they are lost at reset (`fsw/crates/fc-firmware/src/chip/h723.rs`).
 
 ## Storage (M7)
 On the NUCLEO-F767ZI. Read and changed with `fc-link param` or any other ICD-007 "Parameters" client.

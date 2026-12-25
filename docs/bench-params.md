@@ -16,8 +16,8 @@ param status
 param list
 ```
 Pass: the log says `params: nothing stored, defaults`; `status` says the same;
-`list` shows `rc.map`, `esc.motor_map` and `board.*` as in `radio.toml`,
-`motors.rs` and `board.rs`. If the log says `dual-bank mode` instead, stop:
+`list` shows `rc.map`, `esc.motor_map` and `board.*` as in `fc-firmware`'s
+`radio.toml` and the board's `board.rs`. If the log says `dual-bank mode` instead, stop:
 the option bytes aren't the factory ones.
 
 ## 2. Change, save, power cycle

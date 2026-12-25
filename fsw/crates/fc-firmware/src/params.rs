@@ -24,10 +24,11 @@
 //! [`ParamFlash`] therefore drops the cache lines before every read, or a
 //! save would be checked against what was there before.
 //!
-//! HIL builds have no storage: what is in flash belongs to the real vehicle.
+//! The H723 has no storage yet (`chip/h723.rs`). HIL builds have none either: what is in flash belongs to the real vehicle.
 //! They start from the simulator's quad and `fc-hil` uploads the rest.
 
-use crate::{board, motors};
+use crate::board::{self, BoardConfig};
+use crate::{chip, motors};
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{error, info, warn};
@@ -104,20 +105,20 @@ const CONFIG: ServerConfig = ServerConfig {
         // A real vehicle takes home from GPS.
         fixed_home: cfg!(feature = "hil"),
     },
-    storage: !cfg!(feature = "hil"),
+    storage: chip::PARAM_STORAGE && !cfg!(feature = "hil"),
     no_reboot: cfg!(feature = "hil"),
 };
 
 /// What this firmware flies with nothing stored: the model defaults (7"
-/// quad-X placeholders) with this board's wiring, sensor mounting and
+/// quad-X placeholders) with the board's wiring and sensor mounting and
 /// `radio.toml`. HIL builds take the simulated vehicle's instead, radio
 /// layout included: the sticks come from the sim's mission script.
-fn defaults() -> VehicleParams {
+fn defaults(config: &BoardConfig) -> VehicleParams {
     let mut p = VehicleParams::default();
-    p.board.rot_b_brd = board::ROT_B_BRD as u8;
-    p.board.imu_rot = board::IMU_ROT as u8;
-    p.board.mag_rot = board::MAG_ROT as u8;
-    for (to, from) in p.esc.motor_map.iter_mut().zip(motors::MOTOR_MAP) {
+    p.board.rot_b_brd = config.rot_b_brd as u8;
+    p.board.imu_rot = config.imu_rot as u8;
+    p.board.mag_rot = config.mag_rot as u8;
+    for (to, from) in p.esc.motor_map.iter_mut().zip(config.motor_map) {
         *to = from;
     }
     if cfg!(feature = "hil") {
@@ -145,13 +146,17 @@ impl Params {
 
 /// Read the stored set. Call before the watchdog and the executors start: it
 /// may erase a sector.
-pub fn load(flash: Peri<'static, FLASH>) -> Params {
-    let defaults = defaults();
+pub fn load(flash: Peri<'static, FLASH>, config: &BoardConfig) -> Params {
+    let defaults = defaults(config);
     let mut p = defaults;
     let (store, found) = if CONFIG.storage {
         open(flash, &mut p)
     } else {
-        info!("params: HIL build, no storage, starting from the simulated quad");
+        if cfg!(feature = "hil") {
+            info!("params: HIL build, no storage, starting from the simulated quad");
+        } else {
+            warn!("params: no storage on this chip yet, changes are lost at reset");
+        }
         (None, Loaded::default())
     };
     let server = ParamServer::new(CONFIG, defaults, p, found);
@@ -176,9 +181,7 @@ fn open(flash: Peri<'static, FLASH>, p: &mut VehicleParams) -> (Option<Store<Par
         skipped: 0,
         damaged: true,
     };
-    // Sector numbers mean other addresses in dual-bank mode, so an erase
-    // would hit the wrong place. embassy doesn't check this on the F7.
-    if !embassy_stm32::pac::FLASH.optcr().read().n_dbank() {
+    if !chip::param_flash_ok() {
         error!("params: flash is in dual-bank mode (option bit nDBANK = 0), expected single-bank");
         return (None, NOT_READABLE);
     }
@@ -200,8 +203,8 @@ fn open(flash: Peri<'static, FLASH>, p: &mut VehicleParams) -> (Option<Store<Par
     (Some(store), found)
 }
 
-/// One of the two 256 KB sectors at the end of the flash (`memory.x`).
-const SECTOR_SIZE: usize = 256 * 1024;
+/// One of the two sectors at the end of the flash (`memory.x`).
+const SECTOR_SIZE: usize = chip::PARAM_SECTOR;
 
 /// Their offsets in the flash, from the linker script.
 fn sectors() -> [u32; 2] {

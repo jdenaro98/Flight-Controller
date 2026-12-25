@@ -1,7 +1,7 @@
-# Radio configuration for this board (ICD-005 rc.map, ml.mode_slots,
-# ml.nav_slots). build.rs reads it at build time and checks it; edit this
-# file, not the code, when the radio's channel order or switch layout
-# changes. Persistent, field-editable parameters come in M7.
+# Default radio configuration (ICD-005 rc.map, ml.mode_slots, ml.nav_slots),
+# for every board. build.rs reads it at build time and checks it. Parameters
+# saved on the vehicle replace it (M7), so edit this only to change what a
+# vehicle with nothing stored starts from.
 
 # 1-based CRSF channel for each control. EdgeTX's default order is AETR
 # (throttle on 3, yaw on 4), not the models' AERT default. ELRS wants the

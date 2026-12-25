@@ -769,6 +769,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-firmware"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "defmt 1.2.0",
+ "embassy-embedded-hal",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-stm32",
+ "embassy-sync",
+ "embassy-time",
+ "embedded-hal-bus",
+ "embedded-storage",
+ "fc-calib",
+ "fc-core",
+ "fc-drivers",
+ "fc-frame",
+ "fc-hal",
+ "fc-msgs",
+ "fc-params",
+ "fc-platform",
+ "toml",
+]
+
+[[package]]
 name = "fc-frame"
 version = "0.1.0"
 dependencies = [
@@ -1080,24 +1106,13 @@ dependencies = [
  "cortex-m-rt",
  "defmt 1.2.0",
  "defmt-rtt",
- "embassy-embedded-hal",
  "embassy-executor",
- "embassy-futures",
  "embassy-stm32",
- "embassy-sync",
  "embassy-time",
- "embedded-hal-bus",
- "embedded-storage",
- "fc-calib",
- "fc-core",
  "fc-drivers",
- "fc-frame",
+ "fc-firmware",
  "fc-hal",
- "fc-msgs",
- "fc-params",
- "fc-platform",
  "panic-probe",
- "toml",
 ]
 
 [[package]]
@@ -1108,21 +1123,13 @@ dependencies = [
  "cortex-m-rt",
  "defmt 1.2.0",
  "defmt-rtt",
- "embassy-embedded-hal",
  "embassy-executor",
- "embassy-futures",
  "embassy-stm32",
- "embassy-sync",
  "embassy-time",
- "embedded-hal-bus",
- "fc-core",
  "fc-drivers",
- "fc-frame",
+ "fc-firmware",
  "fc-hal",
- "fc-msgs",
- "fc-platform",
  "panic-probe",
- "toml",
 ]
 
 [[package]]

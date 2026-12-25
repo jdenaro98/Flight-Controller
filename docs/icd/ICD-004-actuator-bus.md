@@ -39,7 +39,7 @@ Used by RPM notch filtering and by autotune to identify the motor time constant 
 
 DShot exactly (`fc_drivers::dshot::throttle`): value = round(48 + u_esc·1999) with u_esc = `idle` + (1 − `idle`)·u, so with `prop.idle` = 0.05, u = 0 sends 148 and u = 1 sends 2047. `armed` false sends 0 (motor stop). u is clamped to 0..1 and NaN counts as 0. `esc.motor_map` picks the physical output for each motor; outputs beyond `num_motors` send 0.
 
-Target (FW-2 WP2, `boards/nucleo-h723zg/src/motors.rs`): DShot600 on TIM1 CH1-CH4, one TIM1_UP DMA burst per bit for all four outputs, sent from the IMU executor right after each control step. The driver also sends 0 when no new command arrives within 1.5 ms (one control period plus margin).
+Target (FW-2 WP2, `fsw/crates/fc-firmware/src/motors.rs`): DShot600 on TIM1 CH1-CH4, one TIM1_UP DMA burst per bit for all four outputs, sent from the IMU executor right after each control step. The driver also sends 0 when no new command arrives within 1.5 ms (one control period plus margin).
 
 ## Requirements
 - Command-to-ESC latency < 100 µs after allocation completes.

@@ -2,7 +2,7 @@
 
 **Props off for every step here.** Since FW-3 WP8 the motors get the Rust flight core's command (estimator → mode logic → position → attitude → rate → allocation), behind the FW-2 bench gate (`docs/bench-arming.md`): a motor turns only while **both** the gate (props-off ack, its own arm edge) and mode logic (its arming checks) are armed. A motor test from `fc-link` still takes over while it runs. Every gate disarm (switch, RC lost, 3 overruns, IMU timeout, link timeout during a test) still stops the motors at once, whatever the core says.
 
-Parameters are the 7" quad-X placeholders (`fc-params` defaults) with the radio layout from the board's `radio.toml` (AETR, arm AUX1 ch5, mode AUX3 ch7: ANGLE / ANGLE / ACRO, nav AUX4 ch8: none / POS_HOLD / RTL). There's no battery voltage yet, so `BatteryStatus.valid` is false and the battery failsafes can't fire.
+Parameters are the 7" quad-X placeholders (`fc-params` defaults) with the radio layout from `fsw/crates/fc-firmware/radio.toml` (AETR, arm AUX1 ch5, mode AUX3 ch7: ANGLE / ANGLE / ACRO, nav AUX4 ch8: none / POS_HOLD / RTL). There's no battery voltage yet, so `BatteryStatus.valid` is false and the battery failsafes can't fire.
 
 ## Setup
 

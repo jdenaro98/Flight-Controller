@@ -1,19 +1,19 @@
-//! Memory setup that has to happen before the first DMA transfer: MPU
-//! regions, then the flash accelerator and the caches. Layout is in
+//! Memory setup that has to happen before the first DMA transfer: the chip's
+//! own steps, MPU regions, then the caches. Layout is in the board's
 //! `memory.x`.
 //!
 //! embassy-stm32 does no cache maintenance for DMA. Rather than cleaning and
-//! invalidating around every transfer, every DMA buffer lives in SRAM2,
-//! which the MPU marks non-cacheable. Get buffers with [`dma_buffer!`].
+//! invalidating around every transfer, every DMA buffer lives in one
+//! region ([`DMA_REGION_BASE`]), which the MPU marks non-cacheable. Get
+//! buffers with [`dma_buffer!`].
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use cortex_m::peripheral::{CPUID, MPU, SCB};
 
-/// SRAM2, the `.dma_buffers` region. Must match `memory.x` and MPU region 1
-/// in `hw/nucleo-f767zi/FlightController.ioc`.
-pub const DMA_REGION_BASE: u32 = 0x2007_C000;
-pub const DMA_REGION_SIZE: u32 = 16 * 1024;
+/// The `.dma_buffers` region. Must match the board's `memory.x` and MPU region
+/// 1 in its `.ioc`.
+pub use crate::chip::{DMA_REGION_BASE, DMA_REGION_SIZE};
 
 /// Set once the MPU is on. `dma_buffer!` checks it.
 pub static DMA_REGION_READY: AtomicBool = AtomicBool::new(false);
@@ -43,19 +43,23 @@ const RASR_XN: u32 = 1 << 28;
 /// Region 0: ST's default background region. 4 GB, no access, but with
 /// subregions 0, 1, 2 and 7 disabled (0x87), so code, SRAM, peripherals and
 /// the system area fall through to the default map. What's left (0x6000_0000
-/// to 0xDFFF_FFFF, the FMC/QUADSPI windows) faults instead of letting the
+/// to 0xDFFF_FFFF, the external memory windows) faults instead of letting the
 /// M7 speculatively read external memory that isn't there.
 const REGION0_RASR: u32 =
     RASR_XN | RASR_AP_NONE | rasr_tex(0) | RASR_S | rasr_srd(0x87) | rasr_size(32) | RASR_ENABLE;
 
-/// Region 1: SRAM2, 16 KB. Normal memory, non-cacheable (TEX=1, C=0,
+/// Region 1: the DMA buffers. Normal memory, non-cacheable (TEX=1, C=0,
 /// B=0), shareable, full access, no execution.
-const REGION1_RASR: u32 =
-    RASR_XN | RASR_AP_FULL | rasr_tex(1) | RASR_S | rasr_size(14) | RASR_ENABLE;
+const REGION1_RASR: u32 = RASR_XN
+    | RASR_AP_FULL
+    | rasr_tex(1)
+    | RASR_S
+    | rasr_size(DMA_REGION_SIZE.ilog2())
+    | RASR_ENABLE;
 
 const _: () = assert!(
-    DMA_REGION_SIZE == 1 << 14,
-    "rasr_size(14) in REGION1_RASR assumes a 16 KB region"
+    DMA_REGION_SIZE.is_power_of_two(),
+    "MPU region sizes are powers of two"
 );
 const _: () = assert!(
     DMA_REGION_BASE.is_multiple_of(DMA_REGION_SIZE),
@@ -64,32 +68,16 @@ const _: () = assert!(
 // Keep the explicit "cacheable/bufferable off" visible to readers.
 const _: () = assert!(REGION1_RASR & (RASR_C | RASR_B) == 0);
 
-/// Program the MPU, then turn on the flash's ART accelerator and prefetch
-/// (they serve the ITCM interface, where the code runs) and the I- and
-/// D-caches. (The F7's SRAMs are always clocked, so there is no SRAM enable
-/// step as on the H723.)
+/// The chip's own steps, then the MPU, then the I- and D-caches.
 /// Call once, after `embassy_stm32::init` and before any DMA transfer.
 pub fn init(scb: &mut SCB, cpuid: &mut CPUID, mpu: &mut MPU) {
+    crate::chip::init_memory();
     configure_mpu(mpu);
-    enable_flash_accelerator();
 
     scb.enable_icache();
     scb.enable_dcache(cpuid);
 
     DMA_REGION_READY.store(true, Ordering::Release);
-}
-
-/// After `embassy_stm32::init`, which rewrites the whole of FLASH_ACR when it
-/// sets the wait states. The ART cache may only be reset while it is off.
-fn enable_flash_accelerator() {
-    let acr = embassy_stm32::pac::FLASH.acr();
-    acr.modify(|w| w.set_arten(false));
-    acr.modify(|w| w.set_artrst(true));
-    acr.modify(|w| w.set_artrst(false));
-    acr.modify(|w| {
-        w.set_prften(true);
-        w.set_arten(true);
-    });
 }
 
 fn configure_mpu(mpu: &mut MPU) {

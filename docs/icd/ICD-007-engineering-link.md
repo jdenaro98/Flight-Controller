@@ -1,7 +1,7 @@
 # ICD-007 Engineering Link
 
 Status: draft v0.1 (2026-11-02). Major version 0 (`fc_msgs::ICD_007_MAJOR`).
-Producer: firmware `link` task (`fsw/boards/nucleo-h723zg/src/main.rs`); uplink: `tools/fc-link`
+Producer: firmware `link` task (`fsw/crates/fc-firmware/src/lib.rs`); uplink: `tools/fc-link`
 Consumer: `tools/fc-link` (PC recorder, parameters), the HIL side `fsw/hil` (M6); uplink: firmware `uplink` task (`uplink.rs`)
 Code: `fsw/crates/fc-frame` (framing), `fsw/crates/fc-msgs` (messages)
 
@@ -112,7 +112,7 @@ Send priority (FW-2 WP6): when several frames are waiting, `ImuSample` goes firs
 | `bytes_sent` | u32 | bytes | Bytes handed to the UART, delimiters included, this frame excluded. Since boot, wraps. `fc-link` compares it with what arrived ("lost bytes"). FW-2 WP5 |
 
 ## LoopStatus (1 Hz)
-From the control task (`fsw/boards/nucleo-h723zg/src/control.rs`, FW-2 WP1). Counters are cumulative since boot and wrap; times are for the last second unless noted. `fc-link` writes it to `loop_status.csv`.
+From the control task (`fsw/crates/fc-firmware/src/control.rs`, FW-2 WP1). Counters are cumulative since boot and wrap; times are for the last second unless noted. `fc-link` writes it to `loop_status.csv`.
 
 | Field | Type | Unit | Notes |
 |---|---|---|---|
