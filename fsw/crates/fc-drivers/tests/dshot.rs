@@ -4,7 +4,7 @@
 use fc_drivers::dshot::{
     bit_compare, command_frames, crc, decode_edges, fill_burst, frame, motor_map_ok, parse,
     stop_all_but, throttle, Command, Crc, DecodeError, Speed, Tolerance, BURST_LEN, FRAME_BITS,
-    PAD_BITS, THROTTLE_MAX, THROTTLE_MIN,
+    LEAD_BITS, PAD_BITS, THROTTLE_MAX, THROTTLE_MIN,
 };
 
 #[test]
@@ -125,18 +125,21 @@ fn burst_layout_is_bit_major() {
     let mut buf = [0xAAAAu16; BURST_LEN * 4 + 3];
     let n = fill_burst(&frames, 10, 20, &mut buf);
     assert_eq!(n, BURST_LEN * 4);
+    assert_eq!((LEAD_BITS, PAD_BITS, BURST_LEN), (1, 2, 19));
+    // One idle row first, so a doubled first burst only stretches the gap.
+    let d = LEAD_BITS * 4;
+    assert_eq!(&buf[..d], &[0; 4]);
     // Bit 0 (the MSB) of each motor, then bit 1, ...
-    assert_eq!(&buf[0..4], &[20, 10, 20, 10]);
-    assert_eq!(&buf[4..8], &[10, 10, 20, 10]);
-    assert_eq!(&buf[15 * 4..16 * 4], &[10, 20, 20, 10]);
+    assert_eq!(&buf[d..d + 4], &[20, 10, 20, 10]);
+    assert_eq!(&buf[d + 4..d + 8], &[10, 10, 20, 10]);
+    assert_eq!(&buf[d + 15 * 4..d + 16 * 4], &[10, 20, 20, 10]);
     // Padding rows are 0 so every line ends low; nothing past them is touched.
-    assert!(buf[FRAME_BITS * 4..n].iter().all(|&v| v == 0));
-    assert_eq!(PAD_BITS, 2);
+    assert!(buf[d + FRAME_BITS * 4..n].iter().all(|&v| v == 0));
     assert_eq!(&buf[n..], &[0xAAAA; 3]);
     // Each motor's column reads back as its frame.
     for (ch, &f) in frames.iter().enumerate() {
         let back = (0..16).fold(0u16, |acc, bit| {
-            (acc << 1) | u16::from(buf[bit * 4 + ch] == 20)
+            (acc << 1) | u16::from(buf[d + bit * 4 + ch] == 20)
         });
         assert_eq!(back, f);
     }

@@ -40,6 +40,7 @@ pub enum MixerError {
 
 impl Mixer {
     /// `alloc_init.m`. An error means the caller must not fly.
+    #[allow(clippy::indexing_slicing)] // motor loops 0..n, n <= N, and 0..4 over fixed-size arrays
     pub fn new(p: &AllocParams) -> Result<Mixer, MixerError> {
         let n = (p.num_motors as usize).min(N);
         let e = p.thrust_expo;
@@ -71,7 +72,7 @@ impl Mixer {
             }
             tau_per_t[k] = 0.5 * sum;
         }
-        let fz_sum: f32 = fz[..n].iter().sum();
+        let fz_sum: f32 = fz.iter().take(n).sum();
         if n < 4 || fz_sum <= 0.0 || tau_per_t.iter().any(|&t| t <= 0.0) {
             return Err(MixerError::Degenerate);
         }
@@ -100,7 +101,7 @@ impl Mixer {
                 m[i][c] = (0..4).map(|r| b[r][i] as f64 * gi[r][c]).sum::<f64>() as f32;
             }
         }
-        if m[..n].iter().any(|row| row[0] <= 0.0) {
+        if m.iter().take(n).any(|row| row[0] <= 0.0) {
             return Err(MixerError::NegativeCollective);
         }
         Ok(Mixer { b, m, tn_min })
@@ -108,6 +109,7 @@ impl Mixer {
 }
 
 /// 4×4 inverse by Gauss-Jordan with partial pivoting.
+#[allow(clippy::indexing_slicing)] // row/column loops 0..4 over [[f64; 4]; 4]
 fn inv4(a: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     let mut m = *a;
     let mut inv = [[0.0f64; 4]; 4];
@@ -140,6 +142,7 @@ fn inv4(a: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
 }
 
 /// Matrix 1-norm (largest column sum), for the condition check.
+#[allow(clippy::indexing_slicing)] // row/column loops 0..4 over [[f64; 4]; 4]
 fn norm1(a: &[[f64; 4]; 4]) -> f64 {
     (0..4)
         .map(|c| (0..4).map(|r| a[r][c].abs()).sum::<f64>())
@@ -165,6 +168,7 @@ impl Allocation {
     }
 
     /// One step (`alloc_step.m`).
+    #[allow(clippy::indexing_slicing)] // motor loops 0..N and 0..4 over fixed-size arrays
     pub fn step(
         &mut self,
         demand: &TorqueThrustDemand,
@@ -290,6 +294,7 @@ impl Allocation {
 /// Largest k in [0, 1] for which `t + k·v + shift·d` fits `[lo, hi]` on
 /// every active motor for some shift ≤ `s_max` (`desatGain` in
 /// `alloc_step.m`).
+#[allow(clippy::indexing_slicing)] // motor loops 0..N over [f32; N]
 fn desat_gain(
     t: &[f32; N],
     v: &[f32; N],
@@ -323,6 +328,7 @@ fn desat_gain(
 
 /// Collective shifts that bring every active motor of `t + shift·d` into
 /// `[lo, hi]` (`shiftRange`). Empty if `s_lo > s_hi`.
+#[allow(clippy::indexing_slicing)] // motor loops 0..N over [f32; N]
 fn shift_range(
     t: &[f32; N],
     d: &[f32; N],

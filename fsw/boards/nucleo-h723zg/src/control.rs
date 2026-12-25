@@ -3,18 +3,30 @@
 //!
 //! The IMU task publishes each sample on the bus; this task, on the same
 //! interrupt executor (`prio::IMU_EXECUTOR`), wakes on it, runs the flight
-//! core's stages (each at its ICD-000 rate, see `fc_core::control_loop`) and
-//! publishes an `ActuatorCommand`. In FW-2 every stage is a stub; the
-//! command comes from the bench arming gate (`fc_core::bench`, WP4), and the
-//! motor output driver (`motors.rs`, WP2) subscribes to it and sends it to
-//! the ESCs right after this step.
+//! core (FW-3: estimator, mode logic, position, attitude, rate, allocation,
+//! each at its rate, see `fc_core::control_loop`) and publishes an
+//! `ActuatorCommand`. The motor output driver (`motors.rs`, FW-2 WP2)
+//! subscribes to it and sends it to the ESCs right after this step.
 //!
-//! Bench arming (WP4): each step reads the newest `RcInput` from the bus,
-//! hands the gate any uplink commands that arrived (`uplink::COMMANDS`) and
-//! whether the previous step overran, and publishes what the gate returns: a
-//! disarmed command, RC throttle passthrough, or a single-motor test. The
-//! gate's `BenchStatus` goes on the bus at [`BENCH_STATUS_PERIOD`] and at once
-//! on every event (arm, disarm, refusal, test start or end).
+//! Inputs (FW-3 WP8): before each step the newest `MagSample`, `BaroSample`,
+//! `GpsFix`, `RcInput` and `BatteryStatus` on the bus go into
+//! `ControlLoop::inputs`; the estimator spots a new sample by its `t_us`.
+//! Nothing publishes `BatteryStatus` yet (no battery ADC), so it stays
+//! invalid and the battery failsafes can't fire (FW-3 open question 7).
+//!
+//! Bench gate in front of the core (FW-2 WP4, FW-3 open question 4): each
+//! step hands the gate the core's command, the newest `RcInput`, any uplink
+//! commands that arrived (`uplink::COMMANDS`) and whether the previous step
+//! overran, and publishes what the gate returns. The motors get the core's
+//! command only while both the gate (props-off ack, its own arm edge) and
+//! mode logic (its arming checks) are armed; a motor test from `fc-link`
+//! still takes over while it runs. The gate's `BenchStatus` goes on the bus
+//! at [`BENCH_STATUS_PERIOD`] and at once on every event.
+//!
+//! Telemetry (FW-3 WP8): after the command is out, the core's outputs go on
+//! the bus at the rates in `fc_core::telemetry` (`VehicleState` ~100 Hz, mode
+//! on change and at 10 Hz, controller statuses ~50 Hz), so it stays out of
+//! the INT1 → DShot latency; the link task streams them.
 //!
 //! Health, from the DWT cycle counter, goes out as a 1 Hz `LoopStatus` on the
 //! bus (the link streams it, `loop_log` in `main.rs` prints it), so this task
@@ -45,7 +57,8 @@ use embassy_stm32::peripherals::IWDG1;
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_time::{with_timeout, Duration, Instant, Ticker};
 use fc_core::bench::{BenchArming, BenchConfig};
-use fc_core::control_loop::{ControlLoop, CoreParams};
+use fc_core::control_loop::{ControlLoop, CoreOutputs, CoreParams};
+use fc_core::telemetry::{Due, Telemetry};
 use fc_platform::loop_monitor::LoopMonitor;
 
 /// ICD-005 `frame.num_motors`. Moves to fc-params in M7.
@@ -84,7 +97,10 @@ const MAX_LATENCY_CYCLES: u32 = timing::CPU_HZ / 1000;
 /// layout from `radio.toml`.
 fn core_params() -> CoreParams {
     let mut p = CoreParams::default();
-    assert_eq!(NUM_MOTORS, p.alloc.num_motors, "no frame preset for this motor count");
+    assert_eq!(
+        NUM_MOTORS, p.alloc.num_motors,
+        "no frame preset for this motor count"
+    );
     p.ml.rc_map = crate::board::RC_MAP;
     p.ml.mode_slots = crate::board::MODE_SLOTS;
     p.ml.nav_slots = crate::board::NAV_SLOTS;
@@ -99,6 +115,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     let mut thread = ThreadWatch::new(Instant::now());
     let mut bench = BenchArming::new(BenchConfig::new(&crate::board::RC_MAP, NUM_MOTORS));
     let mut overran = false;
+    let mut telemetry = Telemetry::new();
 
     BUS.actuator.publish(fc_msgs::ActuatorCommand::disarmed(
         Instant::now().as_micros(),
@@ -120,16 +137,15 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 while let Ok((cmd, t_us)) = crate::uplink::COMMANDS.try_receive() {
                     bench.link(cmd, t_us);
                 }
+                let rc = BUS.rc.latest();
+                take_inputs(&mut core, rc);
                 let mut last = wake;
-                let (_, info) = core.step(&update.msg, |stage| {
+                let (core_cmd, info) = core.step(&update.msg, |stage| {
                     let t = timing::now();
                     mon.stage(stage as usize, t.wrapping_sub(last));
                     last = t;
                 });
-                // FW-2: the stub flight core always says disarmed; the bench
-                // gate decides what the motors get.
-                let rc = BUS.rc.latest();
-                let mut cmd = bench.step(now_us, rc.as_ref(), overran);
+                let mut cmd = bench.step_with_core(now_us, rc.as_ref(), overran, &core_cmd);
                 cmd.t_us = update.msg.t_us;
                 crate::motors::set_test_motor(bench.test_motor());
                 BUS.actuator.publish(cmd);
@@ -142,6 +158,8 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                     update.missed,
                     info.dt.measured,
                 );
+                let due = telemetry.due(info.step, update.msg.t_us, core.outputs());
+                publish_telemetry(due, core.outputs());
             }
             Err(_) => {
                 let now_us = Instant::now().as_micros();
@@ -167,6 +185,47 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
             next_status += Duration::from_secs(1);
             BUS.loop_status.publish(mon.status(now.as_micros()));
         }
+    }
+}
+
+/// The newest slow-sensor, RC and battery messages into the core's inputs.
+/// Before a topic's first message the input keeps its default (invalid).
+fn take_inputs(core: &mut ControlLoop, rc: Option<fc_msgs::RcInput>) {
+    let i = &mut core.inputs;
+    if let Some(m) = BUS.mag.latest() {
+        i.mag = m;
+    }
+    if let Some(b) = BUS.baro.latest() {
+        i.baro = b;
+    }
+    if let Some(g) = BUS.gps.latest() {
+        i.gps = g;
+    }
+    if let Some(r) = rc {
+        i.rc = r;
+    }
+    if let Some(b) = BUS.battery.latest() {
+        i.battery = b;
+    }
+}
+
+/// Publish the core outputs that are due (see `fc_core::telemetry`).
+fn publish_telemetry(due: Due, o: &CoreOutputs) {
+    if due.state {
+        BUS.state.publish(o.state);
+    }
+    if due.mode {
+        BUS.mode.publish(o.mode);
+        BUS.ml_status.publish(o.ml_status);
+    }
+    if due.statuses {
+        BUS.rate_status.publish(o.rate_status);
+        BUS.att_status.publish(o.att_status);
+        BUS.pos_status.publish(o.pos_status);
+        BUS.alloc_status.publish(o.alloc_status);
+    }
+    if due.home {
+        BUS.home.publish(o.home);
     }
 }
 

@@ -12,12 +12,12 @@ The measurement points are the ones from FW-1 WP8 (`timing.rs`, see `timing-fw1.
 | Overruns (step > 200 µs budget) | 0 (Done when 1) | 0 | ✓ |
 | IMU samples lost | 0 (Done when 1) | 0 gaps, 0 INT timeouts, 0 FIFO overruns on the board; `fc-link`: 0 `t_us` gaps, 0 board-missed in 602,265 samples | ✓ |
 | IMU INT1 edge → DShot DMA started | ≤ 250 µs (Done when 2) | mean ~87 µs, worst 100.0 µs | ✓ |
-| IMU INT1 edge → last DShot bit leaves | ≤ 250 µs (plan, WP6) | ≤ 150 µs: worst edge → DMA start 100.0 µs + worst frame 47.2 µs + at most 2 bit periods (3.3 µs). Sum of worst cases, so an upper bound | ✓ |
+| IMU INT1 edge → last DShot bit leaves | ≤ 250 µs (plan, WP6) | ≤ 150 µs: worst edge → DMA start 100.0 µs + worst frame 47.2 µs + at most 2 bit periods (3.3 µs)[^dshot19]. Sum of worst cases, so an upper bound | ✓ |
 | Command published → DShot DMA started (allocation → ESC) | < 100 µs (ICD-004, Done when 2) | mean ~2.4 µs, worst 4.8 µs | ✓ |
 | Control step (loop wake → command published) | | mean 1.9 µs, worst 3.3 µs | |
 | Worst time per stage (all stubs) | | est 1.49, mode 1.07, pos 1.10, att 1.10, rate 1.11, alloc 1.11 µs (worst of any second) | |
 | Loop rate | | 978.5 Hz mean (977.6 Hz slowest second): the ICM clock, see `timing-fw1.md` | |
-| DShot frame (DMA start → last burst written) | ~30 µs | 32-47 µs | |
+| DShot frame (DMA start → last burst written) | ~30 µs[^dshot19] | 32-47 µs | |
 | CPU load, everything | | 5.47 % (worst second 5.49 %) | |
 | CPU load, IMU executor | | 2.87 % (worst second 2.88 %) | |
 | `ActuatorCommand` on the link | | 602,265 sent, 0 `actuator_missed`, 0 gaps in `t_us` | ✓ |
@@ -42,3 +42,5 @@ WP6 changes the link task (`main.rs`) to serve `ImuSample` first, then `Actuator
 - **Done when 1 and 2 are met** with everything running. Done when 5's "halting the debugger stops all motors" is the IWDG path, already seen on the bench (`reset: the IWDG watchdog fired` after a halted probe, WP4).
 - **The first try** (RC off) stopped at 110 s when the board dropped off USB; to that point it was also clean (108,061 commands, 0 missed). Logs in `logs/wp6-try1-110s`. After the replug, `probe-rs run` couldn't attach to the running core and needed `--connect-under-reset`.
 - **Compass readings look wrong.** In this run and in the WP5 run the QMC5883L's y and z stay near 0 and x wanders between about 0 and -0.36 G, where the FW-1 WP6 bring-up on 2026-10-30 read |B| ≈ 0.465 G on three axes. Probably a wiring or mounting change on the bench, not timing; worth checking before the estimator work in M5.
+
+[^dshot19]: As measured on the H723 in FW-2, kept as history. Since the 2026-12-05 DShot fix (a leading idle row in `fill_burst`, found with the F767 loopback; see `timing-fw3.md`) the burst is 19 bit periods: the frame is ~32 µs and the first bit leaves at most 3 bit periods (5 µs) after the DMA starts.

@@ -39,8 +39,15 @@
 //!
 //! Bench arming (FW-2 WP4): the control task runs `fc_core::bench`, which
 //! arms on the RC arm switch only after a props-off acknowledgement from
-//! `fc-link`, and drives the motors by RC throttle passthrough (capped at
-//! 20 %) or a single-motor test commanded over the link. The uplink
+//! `fc-link`. Since FW-3 WP8 it sits in front of the flight core: armed, the
+//! motors get the core's command while mode logic is armed too, or a
+//! single-motor test commanded over the link (FW-2's RC throttle passthrough
+//! is still in `fc_core::bench` but unused).
+//!
+//! Flight core (FW-3 WP8): estimator, mode logic, position, attitude, rate
+//! and allocation on every IMU sample, fed from the bus; its outputs are
+//! streamed on the link (`VehicleState`, `FlightMode`, `ModeLogicStatus`,
+//! controller statuses) and summarised in the defmt log (`core_log`). The uplink
 //! (`uplink.rs`) receives those commands on USART3 RX; `BenchStatus` goes
 //! back on the link and to the defmt log (`bench_log`). Props off.
 
@@ -62,7 +69,9 @@ mod uplink;
 use board::{Board, Leds};
 use defmt::{info, unwrap};
 use embassy_executor::{InterruptExecutor, Spawner};
-use embassy_futures::select::{select, select6, Either, Either6};
+use embassy_futures::select::{
+    select, select3, select4, select6, Either, Either3, Either4, Either6,
+};
 use embassy_stm32::interrupt;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::mode::Async;
@@ -125,6 +134,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(link(board.link_tx)));
     spawner.spawn(unwrap!(uplink::uplink_task(board.link_rx)));
     spawner.spawn(unwrap!(bench_log()));
+    spawner.spawn(unwrap!(core_log()));
     spawner.spawn(unwrap!(blink(board.leds)));
 
     // Reserved for later milestones; nothing in it is configured yet.
@@ -197,6 +207,11 @@ async fn loop_log() {
 /// `RcInput` at up to 50 Hz, and a `LinkStatus` once a second, framed by `fc-frame` and sent over
 /// the ST-LINK VCP by DMA from `.dma_buffers`. Record it with `tools/fc-link`.
 ///
+/// Flight-core telemetry (FW-3 WP8): every `VehicleState`, `FlightMode`,
+/// `ModeLogicStatus`, `HomePosition` and controller status the control task
+/// publishes (it already decimates them, see `fc_core::telemetry`). They
+/// are served after everything else.
+///
 /// `RcInput` is decimated because its 83-byte frame at ELRS's 150-500 Hz
 /// would take a big share of the link for nothing a 50 Hz log doesn't show.
 /// A change of `valid` or `failsafe` is always sent at once.
@@ -218,6 +233,14 @@ async fn link(mut tx: UartTx<'static, Async>) {
     let mut rc = unwrap!(BUS.rc.subscribe());
     let mut bench = unwrap!(BUS.bench.subscribe());
     let mut actuator = unwrap!(BUS.actuator.subscribe());
+    let mut state = unwrap!(BUS.state.subscribe());
+    let mut home = unwrap!(BUS.home.subscribe());
+    let mut mode = unwrap!(BUS.mode.subscribe());
+    let mut ml_status = unwrap!(BUS.ml_status.subscribe());
+    let mut rate_status = unwrap!(BUS.rate_status.subscribe());
+    let mut att_status = unwrap!(BUS.att_status.subscribe());
+    let mut pos_status = unwrap!(BUS.pos_status.subscribe());
+    let mut alloc_status = unwrap!(BUS.alloc_status.subscribe());
     let mut actuator_div = Decimator::new(ACTUATOR_LINK_DIV);
     let mut rc_sent: Option<(Instant, bool, bool)> = None;
     let mut status_tick = Ticker::every(Duration::from_secs(1));
@@ -229,7 +252,8 @@ async fn link(mut tx: UartTx<'static, Async>) {
         // bus keeps only the newest value, so a stream is lost only if the
         // link spends a whole control period (~1 ms) on other frames while
         // two of its values arrive. Serving IMU and actuator first bounds that
-        // to one other frame (an 83-byte `RcInput`, ~0.4 ms at 2 Mbaud).
+        // to one other frame (the largest, a 125-byte `VehicleState` since
+        // FW-3 WP8, is ~0.63 ms at 2 Mbaud).
         // Before WP6 the actuator stream came last, and the 1 Hz burst
         // (LinkStatus + LoopStatus + mag + RC, all within ~1 ms of each whole
         // second) lost 2 commands in the WP5 run.
@@ -242,13 +266,49 @@ async fn link(mut tx: UartTx<'static, Async>) {
             status_tick.next(),
             select(rc.next(), bench.next()),
         );
-        let rest = match select(per_step, rest).await {
-            Either::First(Either::First(update)) => {
+        let core = select4(
+            state.next(),
+            select(mode.next(), ml_status.next()),
+            select4(
+                rate_status.next(),
+                att_status.next(),
+                pos_status.next(),
+                alloc_status.next(),
+            ),
+            home.next(),
+        );
+        let rest = match select3(per_step, rest, core).await {
+            Either3::Third(core) => {
+                match core {
+                    Either4::First(u) => send(&mut tx, buf, &u.msg, &mut status).await,
+                    Either4::Second(Either::First(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Second(Either::Second(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Third(Either4::First(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Third(Either4::Second(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Third(Either4::Third(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Third(Either4::Fourth(u)) => {
+                        send(&mut tx, buf, &u.msg, &mut status).await
+                    }
+                    Either4::Fourth(u) => send(&mut tx, buf, &u.msg, &mut status).await,
+                }
+                continue;
+            }
+            Either3::First(Either::First(update)) => {
                 status.imu_missed = status.imu_missed.wrapping_add(update.missed);
                 send(&mut tx, buf, &update.msg, &mut status).await;
                 continue;
             }
-            Either::First(Either::Second(update)) => {
+            Either3::First(Either::Second(update)) => {
                 let d = actuator_div.on_message(update.missed);
                 status.actuator_missed = status.actuator_missed.wrapping_add(d.lost);
                 if d.send {
@@ -256,7 +316,7 @@ async fn link(mut tx: UartTx<'static, Async>) {
                 }
                 continue;
             }
-            Either::Second(rest) => rest,
+            Either3::Second(rest) => rest,
         };
         match rest {
             Either6::First(update) => send(&mut tx, buf, &update.msg, &mut status).await,
@@ -331,11 +391,58 @@ async fn bench_log() {
     }
 }
 
+/// Logs the flight core (FW-3 WP8) from thread mode for the props-off bench
+/// checks: every mode change at once, and attitude, mode and arming checks
+/// once a second.
+#[embassy_executor::task]
+async fn core_log() {
+    let mut state = unwrap!(BUS.state.subscribe());
+    let mut mode = unwrap!(BUS.mode.subscribe());
+    let mut last: Option<(u8, bool, u8)> = None;
+    let mut next_line = Instant::now();
+    let mut vs = fc_msgs::VehicleState::default();
+    let mut fm = fc_msgs::FlightMode::default();
+    loop {
+        match select(state.next(), mode.next()).await {
+            Either::First(u) => vs = u.msg,
+            Either::Second(u) => {
+                fm = u.msg;
+                let key = (fm.mode, fm.armed, fm.failsafe_reason);
+                if last != Some(key) {
+                    last = Some(key);
+                    let checks = BUS.ml_status.latest().map_or(0, |s| s.arm_checks);
+                    info!(
+                        "core: mode {} armed {} failsafe {} (arm checks {=u16:#06x})",
+                        fm.mode, fm.armed, fm.failsafe_reason, checks
+                    );
+                }
+            }
+        }
+        if Instant::now() >= next_line {
+            next_line = Instant::now() + Duration::from_secs(1);
+            let (r, p, y) = euler_deg(&vs.q_nb);
+            let checks = BUS.ml_status.latest().map_or(0, |s| s.arm_checks);
+            info!(
+                "core: roll {} pitch {} yaw {} deg, att_valid {} alt_valid {} pos_valid {}, mode {} armed {}, checks {=u16:#06x}",
+                r, p, y, vs.att_valid, vs.alt_valid, vs.pos_valid, fm.mode, fm.armed, checks
+            );
+        }
+    }
+}
+
+/// ZYX Euler angles (roll, pitch, yaw) in degrees from `q_nb`.
+fn euler_deg(q: &[f32; 4]) -> (f32, f32, f32) {
+    let (r, p, y) = fc_core::math::quat_to_euler(*q);
+    let d = 180.0 / core::f32::consts::PI;
+    (r * d, p * d, y * d)
+}
+
 /// The link sends every `ACTUATOR_LINK_DIV`th `ActuatorCommand` (FW-2 WP5).
-/// 1 = every control step (~978 Hz), which fits at 2 Mbaud (ICD-007 "Link
-/// budget"). 4 (~250 Hz) is the fallback if the link has to go back to
-/// 921600 baud.
-const ACTUATOR_LINK_DIV: u32 = 1;
+/// 2 (~489 Hz) since FW-3 WP8: the flight-core telemetry took ~12 % of the
+/// link, and every command at ~978 Hz would put the worst case at ~72 % of
+/// 2 Mbaud, over the 65 % limit (ICD-007 "Link budget"). 4 (~250 Hz) is the
+/// fallback if the link has to go back to 921600 baud.
+const ACTUATOR_LINK_DIV: u32 = 2;
 
 /// Shortest time between `RcInput` frames on the link (50 Hz).
 const RC_LINK_PERIOD: Duration = Duration::from_millis(20);

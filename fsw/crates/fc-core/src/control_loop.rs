@@ -302,6 +302,8 @@ impl ControlLoop {
     /// The model defaults (7" quad-X placeholders) with `num_motors` from
     /// ICD-005 `frame.num_motors`. Only 4 is a known frame; anything else
     /// panics at boot (no mixer), which is the right place to find out.
+    /// Boot only, before the first step, so it isn't on the flight path.
+    #[allow(clippy::panic)]
     pub fn new(num_motors: u8) -> Self {
         let params = CoreParams::default();
         assert_eq!(num_motors, params.alloc.num_motors, "no frame preset for this motor count");

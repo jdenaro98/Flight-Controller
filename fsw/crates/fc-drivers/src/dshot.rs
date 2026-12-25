@@ -30,11 +30,14 @@ pub const THROTTLE_MIN: u16 = 48;
 pub const THROTTLE_MAX: u16 = 2047;
 /// Bits per frame.
 pub const FRAME_BITS: usize = 16;
+/// Idle rows (compare 0, line low) before the 16 data bits. See
+/// [`fill_burst`] for why the burst can't start on bit 0.
+pub const LEAD_BITS: usize = 1;
 /// Compare values after the 16 data bits, all 0, so the line returns low and
 /// stays low until the next frame.
 pub const PAD_BITS: usize = 2;
 /// Timer periods (DMA bursts) per frame.
-pub const BURST_LEN: usize = FRAME_BITS + PAD_BITS;
+pub const BURST_LEN: usize = LEAD_BITS + FRAME_BITS + PAD_BITS;
 
 /// Bit rates. The number is kbit/s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,9 +197,19 @@ pub const fn bit_compare(period: u32) -> (u16, u16) {
 }
 
 /// Lay out `frames` for a timer update DMA burst over `N` consecutive
-/// compare channels: entry `bit * N + ch` is channel `ch`'s compare value for
-/// that bit, MSB first, then [`PAD_BITS`] rows of 0. `buf` needs at least
+/// compare channels: [`LEAD_BITS`] rows of 0, then entry
+/// `(LEAD_BITS + bit) * N + ch` is channel `ch`'s compare value for that bit,
+/// MSB first, then [`PAD_BITS`] rows of 0. `buf` needs at least
 /// `BURST_LEN * N` entries; returns how many were written.
+///
+/// Why the leading idle row: embassy's `waveform_up_multi_channel` sets the
+/// timer's update DMA enable (UDE) before it starts the DMA stream. An update
+/// event in that gap latches a request, and on the F767 (bench, 2026-12-05)
+/// that made the first row go out for two bit periods in a few % of frames.
+/// With bit 0 in the first row, the line carried 17 bits: the frame shifted
+/// right by one, often still with a valid CRC, so an ESC would have taken it
+/// as about half the commanded throttle. With an idle row first, the race only
+/// lengthens the low gap before the frame.
 pub fn fill_burst<const N: usize>(
     frames: &[u16; N],
     zero: u16,
@@ -205,13 +218,15 @@ pub fn fill_burst<const N: usize>(
 ) -> usize {
     let len = BURST_LEN * N;
     assert!(buf.len() >= len, "DShot burst buffer too small");
+    let data = LEAD_BITS * N;
+    buf[..data].fill(0);
     for bit in 0..FRAME_BITS {
         let mask = 1u16 << (FRAME_BITS - 1 - bit);
         for (ch, f) in frames.iter().enumerate() {
-            buf[bit * N + ch] = if f & mask != 0 { one } else { zero };
+            buf[data + bit * N + ch] = if f & mask != 0 { one } else { zero };
         }
     }
-    buf[FRAME_BITS * N..len].fill(0);
+    buf[data + FRAME_BITS * N..len].fill(0);
     len
 }
 

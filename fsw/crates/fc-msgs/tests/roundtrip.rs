@@ -225,11 +225,12 @@ fn bench_status_roundtrip_and_codes() {
         BenchState::Disarmed,
         BenchState::Passthrough,
         BenchState::MotorTest,
+        BenchState::FlightCore,
     ] {
         assert_eq!(BenchState::try_from(u8::from(st)), Ok(st));
     }
     assert_eq!(BenchEvent::try_from(255), Err(255));
-    assert_eq!(BenchState::try_from(3), Err(3));
+    assert_eq!(BenchState::try_from(4), Err(4));
     // Default is disarmed with no event.
     assert_eq!(BenchStatus::default().state(), Some(BenchState::Disarmed));
     assert_eq!(BenchStatus::default().event(), Some(BenchEvent::None));

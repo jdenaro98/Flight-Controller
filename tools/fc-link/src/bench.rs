@@ -25,6 +25,9 @@ pub const HEARTBEAT: Duration = Duration::from_millis(100);
 const ACK_RETRY: Duration = Duration::from_millis(500);
 /// How long a test may run past its duration before we call it stuck.
 const TEST_SLACK: Duration = Duration::from_millis(1_000);
+/// No `BenchStatus` for this long after start → tell the operator the board
+/// isn't talking, instead of waiting in silence.
+const NO_STATUS_WARN: Duration = Duration::from_secs(2);
 
 /// One frame, encoded and ready for the port.
 pub type Wire = Vec<u8>;
@@ -110,6 +113,8 @@ pub struct Uplink {
     /// `BenchStatus.events` already reported.
     events_seen: Option<u32>,
     said_wait: bool,
+    /// The "no status from the board" warning has been printed.
+    said_no_status: bool,
     /// The current prompt has been printed.
     said_prompt: bool,
 }
@@ -125,6 +130,7 @@ impl Uplink {
             last_ack: None,
             events_seen: None,
             said_wait: false,
+            said_no_status: false,
             said_prompt: false,
         }
     }
@@ -161,7 +167,17 @@ impl Uplink {
             self.finish(&mut t);
             return t;
         }
-        let Some(s) = status else { return t };
+        let Some(s) = status else {
+            if (now >= NO_STATUS_WARN || key.is_some()) && !self.said_no_status {
+                self.said_no_status = true;
+                t.say.push(
+                    "no BenchStatus from the board yet: is the firmware running and streaming? \
+                     (nothing will spin until it is)"
+                        .into(),
+                );
+            }
+            return t;
+        };
         self.report_events(s, &mut t);
 
         let state = s.state();
@@ -181,7 +197,13 @@ impl Uplink {
                     t.say
                         .push("not armed yet: throttle low, then the arm switch".into());
                 }
-                if state == Some(BenchState::Passthrough) && s.throttle < 0.05 {
+                // Armed with no test running: passthrough (FW-2) or the
+                // flight core behind the gate (FW-3 WP8).
+                let armed_idle = matches!(
+                    state,
+                    Some(BenchState::Passthrough | BenchState::FlightCore)
+                );
+                if armed_idle && s.throttle < 0.05 {
                     self.prompt(0, None);
                 } else if !self.said_wait {
                     self.said_wait = true;
@@ -377,6 +399,7 @@ pub fn summary(s: &BenchStatus) -> String {
             s.throttle,
             s.passthrough * 100.0
         ),
+        Some(BenchState::FlightCore) => "ARMED flight core".to_string(),
         Some(BenchState::MotorTest) => format!(
             "ARMED test motor {} at {:.0} % ({} ms left)",
             s.test_motor,
@@ -452,6 +475,17 @@ mod tests {
         assert_eq!(Key::parse("next"), None);
     }
 
+    /// Bench 2026-12-05: the board was halted, so no status ever came and the
+    /// prompts sat silent. Say so once.
+    #[test]
+    fn warns_once_when_the_board_is_silent() {
+        let mut u = Uplink::new(Some(plan()));
+        assert!(u.tick(ms(0), None, None).say.is_empty());
+        let t = u.tick(ms(2000), None, None);
+        assert!(t.say.iter().any(|l| l.starts_with("no BenchStatus")));
+        assert!(u.tick(ms(3000), None, Some(Key::Next)).say.is_empty());
+    }
+
     #[test]
     fn heartbeat_and_ack_until_acknowledged() {
         let mut u = Uplink::new(None);
@@ -480,6 +514,21 @@ mod tests {
             last_event: BenchEvent::TestDone.into(),
             ..status(BenchState::Passthrough, 0, events)
         }
+    }
+
+    /// FW-3 WP8: armed behind the flight core counts as armed idle.
+    #[test]
+    fn starts_when_armed_behind_the_flight_core() {
+        let mut u = Uplink::new(Some(plan()));
+        u.tick(ms(0), Some(&status(BenchState::Disarmed, 0, 1)), None);
+        let armed = BenchStatus {
+            last_event: BenchEvent::Armed.into(),
+            ..status(BenchState::FlightCore, 0, 2)
+        };
+        let t = u.tick(ms(200), Some(&armed), None);
+        assert!(t.say.iter().any(|l| l.starts_with("next: motor 1")));
+        let t = u.tick(ms(300), Some(&armed), Some(Key::Next));
+        assert!(ids(&t).contains(&MotorTest::ID));
     }
 
     #[test]

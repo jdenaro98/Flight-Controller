@@ -18,8 +18,10 @@
 
 use crc::{Crc, CRC_16_IBM_3740};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkHeartbeat,
-    LinkStatus, LoopStatus, MagSample, MaxSize, Message, MotorTest, PropsOffAck, RcInput,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
+    FlightMode, GpsFix, HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
+    MaxSize, Message, ModeLogicStatus, MotorTest, PosCtrlStatus, PropsOffAck, RateCtrlStatus,
+    RcInput, VehicleState,
 };
 
 const CRC16: Crc<u16> = Crc::<u16>::new(&CRC_16_IBM_3740);
@@ -53,26 +55,38 @@ const fn max(a: usize, b: usize) -> usize {
     }
 }
 
-/// Largest payload of any message in `fc-msgs`. Add new messages here.
-pub const MAX_PAYLOAD: usize = max(
-    max(
-        max(ImuSample::POSTCARD_MAX_SIZE, MagSample::POSTCARD_MAX_SIZE),
-        max(BaroSample::POSTCARD_MAX_SIZE, GpsFix::POSTCARD_MAX_SIZE),
-    ),
-    max(
-        max(RcInput::POSTCARD_MAX_SIZE, BatteryStatus::POSTCARD_MAX_SIZE),
-        max(
-            LinkStatus::POSTCARD_MAX_SIZE,
-            max(
-                ActuatorCommand::POSTCARD_MAX_SIZE,
-                max(
-                    LoopStatus::POSTCARD_MAX_SIZE,
-                    BenchStatus::POSTCARD_MAX_SIZE,
-                ),
-            ),
-        ),
-    ),
-);
+const fn max_of(sizes: &[usize]) -> usize {
+    let mut m = 0;
+    let mut i = 0;
+    while i < sizes.len() {
+        m = max(m, sizes[i]);
+        i += 1;
+    }
+    m
+}
+
+/// Largest payload of any board → PC message. Add new messages here.
+pub const MAX_PAYLOAD: usize = max_of(&[
+    ImuSample::POSTCARD_MAX_SIZE,
+    MagSample::POSTCARD_MAX_SIZE,
+    BaroSample::POSTCARD_MAX_SIZE,
+    GpsFix::POSTCARD_MAX_SIZE,
+    RcInput::POSTCARD_MAX_SIZE,
+    BatteryStatus::POSTCARD_MAX_SIZE,
+    LinkStatus::POSTCARD_MAX_SIZE,
+    ActuatorCommand::POSTCARD_MAX_SIZE,
+    LoopStatus::POSTCARD_MAX_SIZE,
+    BenchStatus::POSTCARD_MAX_SIZE,
+    // Flight-core telemetry (FW-3 WP8). `VehicleState` is the largest frame.
+    VehicleState::POSTCARD_MAX_SIZE,
+    HomePosition::POSTCARD_MAX_SIZE,
+    FlightMode::POSTCARD_MAX_SIZE,
+    ModeLogicStatus::POSTCARD_MAX_SIZE,
+    RateCtrlStatus::POSTCARD_MAX_SIZE,
+    AttCtrlStatus::POSTCARD_MAX_SIZE,
+    PosCtrlStatus::POSTCARD_MAX_SIZE,
+    AllocationStatus::POSTCARD_MAX_SIZE,
+]);
 
 /// Largest PC → board (uplink) payload. The board's uplink deframer only
 /// needs [`UPLINK_WIRE_LEN`] bytes. `MotorTestStop` has no payload.

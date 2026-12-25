@@ -3,8 +3,10 @@
 
 use fc_frame::{decode, encode, frame_len, Deframer, Error, Frame, MAX_WIRE_LEN, UPLINK_WIRE_LEN};
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BenchStatus, GpsFix, ImuSample, LinkHeartbeat, LinkStatus,
-    LoopStatus, MagSample, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BenchStatus, FlightMode, GpsFix,
+    HomePosition, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample, Message,
+    ModeLogicStatus, MotorTest, MotorTestStop, PosCtrlStatus, PropsOffAck, RateCtrlStatus, RcInput,
+    VehicleState,
 };
 
 fn imu(t_us: u64) -> ImuSample {
@@ -153,22 +155,52 @@ fn uplink_frames_fit_the_board_deframer() {
 
 /// Everything the board streams at its worst-case frame size must fit the
 /// link with room to spare (FW-2 WP5): 2 Mbaud, 8N1 = 200 kB/s. Rates are
-/// the nominal ones from ICD-007 "What the firmware sends"; the IMU and the
-/// actuator command at 1 kHz (the ICM runs ~2 % slower, so this is high).
+/// the nominal ones from ICD-007 "What the firmware sends"; the IMU at
+/// 1 kHz (the ICM runs ~2 % slower, so this is high). FW-3 WP8 added the
+/// flight core's telemetry (rates from `fc_core::telemetry`, mode on change
+/// counted at its 100 Hz cap) and halved the actuator stream to make room.
 #[test]
 fn full_stream_fits_the_link() {
     let per_s = 1000 * frame_len::<ImuSample>()
-        + 1000 * frame_len::<ActuatorCommand>()
+        + 500 * frame_len::<ActuatorCommand>()
         + 10 * frame_len::<GpsFix>()
         + 100 * frame_len::<MagSample>()
         + 50 * frame_len::<BaroSample>()
         + 50 * frame_len::<RcInput>()
         + 10 * frame_len::<BenchStatus>()
         + frame_len::<LoopStatus>()
-        + frame_len::<LinkStatus>();
+        + frame_len::<LinkStatus>()
+        + 100 * frame_len::<VehicleState>()
+        + 100 * (frame_len::<FlightMode>() + frame_len::<ModeLogicStatus>())
+        + 50 * (frame_len::<RateCtrlStatus>()
+            + frame_len::<AttCtrlStatus>()
+            + frame_len::<PosCtrlStatus>()
+            + frame_len::<AllocationStatus>())
+        + frame_len::<HomePosition>();
     let capacity = 2_000_000 / 10;
     let pct = per_s * 100 / capacity;
+    println!("worst-case stream: {per_s} B/s = {pct}% of 2 Mbaud");
     assert!(pct <= 65, "the stream uses {pct}% of 2 Mbaud");
+}
+
+/// Every downlink message fits a `MAX_WIRE_LEN` buffer (the board's link
+/// buffer and `fc-link`'s deframer).
+#[test]
+fn every_downlink_message_fits_max_wire_len() {
+    for n in [
+        frame_len::<VehicleState>(),
+        frame_len::<HomePosition>(),
+        frame_len::<FlightMode>(),
+        frame_len::<ModeLogicStatus>(),
+        frame_len::<RateCtrlStatus>(),
+        frame_len::<AttCtrlStatus>(),
+        frame_len::<PosCtrlStatus>(),
+        frame_len::<AllocationStatus>(),
+        frame_len::<RcInput>(),
+    ] {
+        assert!(n <= MAX_WIRE_LEN, "{n} > {MAX_WIRE_LEN}");
+    }
+    assert_eq!(MAX_WIRE_LEN, frame_len::<VehicleState>());
 }
 
 /// Pins the byte layout, so the ICD example and any non-Rust decoder (the

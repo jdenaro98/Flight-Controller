@@ -4,8 +4,9 @@
 //! recording started; `t_us` is the board's sample time.
 
 use fc_msgs::{
-    ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, GpsFix, ImuSample, LinkStatus,
-    LoopStatus, MagSample, RcInput,
+    ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
+    FlightMode, GpsFix, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample,
+    ModeLogicStatus, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 use std::fmt::Write;
 
@@ -239,5 +240,221 @@ test_left_ms,last_event,events"
             self.events
         )
         .unwrap();
+    }
+}
+
+// Flight-core telemetry (FW-3 WP8). Column names are the ICD-002/003 field
+// names, as in the Simulink buses and the test vectors.
+
+fn pushb(out: &mut String, v: &[bool]) {
+    for b in v {
+        write!(out, ",{}", *b as u8).unwrap();
+    }
+}
+
+/// ZYX Euler angles in degrees from `q_nb` (w, x, y, z), for reading a
+/// bench run without converting.
+pub fn euler_deg(q: &[f32; 4]) -> [f64; 3] {
+    let [w, x, y, z] = q.map(f64::from);
+    let roll = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+    let pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
+    let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+    [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
+}
+
+impl CsvRow for VehicleState {
+    const FILE: &'static str = "state.csv";
+    fn header() -> String {
+        format!(
+            "t_us,q_nb_w,q_nb_x,q_nb_y,q_nb_z,{},{},{},{},{},{},att_valid,vel_valid,pos_valid,\
+alt_valid,att_std_rad,{},on_ground,roll_deg,pitch_deg,yaw_deg",
+            vec3("rate_b"),
+            vec3("ang_accel_b"),
+            vec3("accel_n"),
+            vec3("vel_n"),
+            vec3("pos_n"),
+            vec3("gyro_bias_b"),
+            vec3("pos_std_m"),
+        )
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        for v in self.q_nb {
+            write!(out, ",{v}").unwrap();
+        }
+        push3(out, &self.rate_b);
+        push3(out, &self.ang_accel_b);
+        push3(out, &self.accel_n);
+        push3(out, &self.vel_n);
+        push3(out, &self.pos_n);
+        push3(out, &self.gyro_bias_b);
+        pushb(
+            out,
+            &[
+                self.att_valid,
+                self.vel_valid,
+                self.pos_valid,
+                self.alt_valid,
+            ],
+        );
+        write!(out, ",{}", self.att_std_rad).unwrap();
+        push3(out, &self.pos_std_m);
+        let e = euler_deg(&self.q_nb);
+        write!(
+            out,
+            ",{},{:.3},{:.3},{:.3}",
+            self.on_ground as u8, e[0], e[1], e[2]
+        )
+        .unwrap();
+    }
+}
+
+impl CsvRow for HomePosition {
+    const FILE: &'static str = "home.csv";
+    fn header() -> String {
+        "t_us,lat_rad,lon_rad,alt_m,valid".into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(
+            out,
+            "{},{},{},{},{}",
+            self.t_us, self.lat_rad, self.lon_rad, self.alt_m, self.valid as u8
+        )
+        .unwrap();
+    }
+}
+
+impl CsvRow for FlightMode {
+    const FILE: &'static str = "mode.csv";
+    fn header() -> String {
+        "t_us,mode,armed,flags,failsafe_reason".into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(
+            out,
+            "{},{},{},{},{}",
+            self.t_us, self.mode, self.armed as u8, self.flags, self.failsafe_reason
+        )
+        .unwrap();
+    }
+}
+
+impl CsvRow for ModeLogicStatus {
+    const FILE: &'static str = "mode_logic.csv";
+    fn header() -> String {
+        "t_us,mode_requested,rc_ok,rc_lost,arm_checks,landed,batt_v_cell,batt_low,batt_crit,\
+hover_thrust,xy_hold,z_hold,rtl_phase,sticks_0,sticks_1,sticks_2,sticks_3,nonfinite_count"
+            .into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(
+            out,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            self.t_us,
+            self.mode_requested,
+            self.rc_ok as u8,
+            self.rc_lost as u8,
+            self.arm_checks,
+            self.landed as u8,
+            self.batt_v_cell,
+            self.batt_low as u8,
+            self.batt_crit as u8,
+            self.hover_thrust,
+            self.xy_hold as u8,
+            self.z_hold as u8,
+            self.rtl_phase
+        )
+        .unwrap();
+        for v in self.sticks {
+            write!(out, ",{v}").unwrap();
+        }
+        write!(out, ",{}", self.nonfinite_count).unwrap();
+    }
+}
+
+impl CsvRow for RateCtrlStatus {
+    const FILE: &'static str = "rate_ctrl.csv";
+    fn header() -> String {
+        format!(
+            "t_us,{},{},{},{},{},{},active,nonfinite_count",
+            vec3("p"),
+            vec3("i"),
+            vec3("d"),
+            vec3("ff"),
+            vec3("frozen"),
+            vec3("clamped")
+        )
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        push3(out, &self.p);
+        push3(out, &self.i);
+        push3(out, &self.d);
+        push3(out, &self.ff);
+        pushb(out, &self.frozen);
+        pushb(out, &self.clamped);
+        write!(out, ",{},{}", self.active as u8, self.nonfinite_count).unwrap();
+    }
+}
+
+impl CsvRow for AttCtrlStatus {
+    const FILE: &'static str = "att_ctrl.csv";
+    fn header() -> String {
+        format!(
+            "t_us,{},{},active,nonfinite_count",
+            vec3("err_b"),
+            vec3("limited")
+        )
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        push3(out, &self.err_b);
+        pushb(out, &self.limited);
+        write!(out, ",{},{}", self.active as u8, self.nonfinite_count).unwrap();
+    }
+}
+
+impl CsvRow for PosCtrlStatus {
+    const FILE: &'static str = "pos_ctrl.csv";
+    fn header() -> String {
+        format!(
+            "t_us,{},{},{},{},{},{},{},{},tilt_rad,active,nonfinite_count",
+            vec3("vel_sp"),
+            vec3("acc_sp"),
+            vec3("integ"),
+            vec3("pos_ctrl"),
+            vec3("vel_limited"),
+            vec3("acc_limited"),
+            vec3("frozen"),
+            vec3("degraded")
+        )
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        push3(out, &self.vel_sp);
+        push3(out, &self.acc_sp);
+        push3(out, &self.integ);
+        pushb(out, &self.pos_ctrl);
+        pushb(out, &self.vel_limited);
+        pushb(out, &self.acc_limited);
+        pushb(out, &self.frozen);
+        pushb(out, &self.degraded);
+        write!(
+            out,
+            ",{},{},{}",
+            self.tilt_rad, self.active as u8, self.nonfinite_count
+        )
+        .unwrap();
+    }
+}
+
+impl CsvRow for AllocationStatus {
+    const FILE: &'static str = "alloc_status.csv";
+    fn header() -> String {
+        "t_us,saturated_roll,saturated_pitch,saturated_yaw,saturated_thrust".into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(out, "{}", self.t_us).unwrap();
+        pushb(out, &self.saturated);
     }
 }
