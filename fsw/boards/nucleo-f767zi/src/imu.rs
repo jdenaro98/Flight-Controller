@@ -26,7 +26,8 @@
 //!
 //! For the first second the board must sit still: the static gyro bias is
 //! measured then, and samples are published with `valid = false` until it is
-//! known.
+//! known. The accelerometer's calibration and the level trim are stored
+//! parameters (`cal.*`, M7).
 
 use crate::board::ImuBus;
 use crate::memory;
@@ -37,11 +38,11 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Delay, Duration, Instant, Timer};
 use embedded_hal_bus::spi::ExclusiveDevice;
+use fc_calib::Correction;
 use fc_drivers::gyro_bias::GyroBias;
 use fc_drivers::icm42688::{
     self, FifoPacket, Icm42688, BUF_LEN, DECIMATION, MAX_FIFO_PACKETS, WINDOW_MID_US,
 };
-use fc_hal::rotation::{sensor_to_body, Rotation};
 use fc_platform::timing::{cycles_to_us, Periods, Window};
 
 /// No INT1 edge for this long means the chip stopped (3 missed samples).
@@ -62,12 +63,12 @@ const NOMINAL_CYCLES: u32 = timing::CPU_HZ / 1000;
 static REPORT: Signal<CriticalSectionRawMutex, Stats> = Signal::new();
 
 #[embassy_executor::task]
-pub async fn imu_task(bus: ImuBus, rot_b_brd: Rotation, imu_rot: Rotation) {
+pub async fn imu_task(bus: ImuBus, cal: Correction) {
     let ImuBus { spi, cs, mut int1 } = bus;
     let buf = memory::dma_buffer!([u8; BUF_LEN] = [0; BUF_LEN]);
     let dev = defmt::unwrap!(ExclusiveDevice::new_no_delay(spi, cs));
     let mut imu = Icm42688::new(dev, buf);
-    let r_b_s = sensor_to_body(rot_b_brd, imu_rot);
+    let r_b_s = cal.imu_r_b_s;
 
     let mut bias = GyroBias::new(BIAS_SAMPLES, BIAS_MAX_SPREAD_RADPS);
     let mut stats = Stats::default();
@@ -157,7 +158,15 @@ pub async fn imu_task(bus: ImuBus, rot_b_brd: Rotation, imu_rot: Rotation) {
                 let t_us = newest_us - WINDOW_MID_US;
                 let mut sample = if read_ok {
                     let group = &packets[g * DECIMATION..(g + 1) * DECIMATION];
-                    icm42688::decimate(group, &r_b_s, bias.bias().unwrap_or([0.0; 3]), t_us, 0)
+                    let mut s = icm42688::decimate(
+                        group,
+                        &r_b_s,
+                        bias.bias().unwrap_or([0.0; 3]),
+                        t_us,
+                        0,
+                    );
+                    s.accel_b = cal.accel.apply(s.accel_b);
+                    s
                 } else {
                     invalid(t_us)
                 };

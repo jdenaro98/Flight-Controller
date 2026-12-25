@@ -52,6 +52,34 @@ pub struct BoardParams {
     pub mag_rot: u8,
 }
 
+/// ICD-005 `cal.*`: written by the calibration routines (`fc-calib`). The
+/// defaults change nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalParams {
+    /// Accelerometer, IMU chip axes: `true = accel_scale · (raw − accel_bias)`.
+    /// m/s².
+    pub accel_bias: [f32; 3],
+    pub accel_scale: [f32; 3],
+    /// Roll and pitch the board reads when the airframe is level, rad.
+    pub board_level: [f32; 2],
+    /// Compass, chip axes: `true = mag_softiron · (raw − mag_offset)`. G.
+    pub mag_offset: [f32; 3],
+    /// Row by row.
+    pub mag_softiron: [[f32; 3]; 3],
+}
+
+impl Default for CalParams {
+    fn default() -> Self {
+        Self {
+            accel_bias: [0.0; 3],
+            accel_scale: [1.0; 3],
+            board_level: [0.0; 2],
+            mag_offset: [0.0; 3],
+            mag_softiron: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+}
+
 /// ICD-005 `esc.*`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EscParams {
@@ -73,5 +101,6 @@ impl Default for EscParams {
 pub struct VehicleParams {
     pub core: CoreParams,
     pub board: BoardParams,
+    pub cal: CalParams,
     pub esc: EscParams,
 }

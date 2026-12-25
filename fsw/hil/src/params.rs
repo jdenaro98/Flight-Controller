@@ -59,10 +59,12 @@ pub fn upload(port: &mut dyn Port, want: &CoreParams) -> Result<usize> {
     Ok(changed)
 }
 
-/// The board's wiring and mounting (`board.*`, `esc.*`) aren't the simulator's
-/// business: nothing in a HIL run reads them.
+/// The board's wiring, mounting and calibration (`board.*`, `esc.*`, `cal.*`)
+/// aren't the simulator's business: nothing in a HIL run reads them.
 fn is_core(name: &str) -> bool {
-    !name.starts_with("board.") && !name.starts_with("esc.")
+    !["board.", "esc.", "cal."]
+        .iter()
+        .any(|group| name.starts_with(group))
 }
 
 fn vehicle(core: &CoreParams) -> VehicleParams {

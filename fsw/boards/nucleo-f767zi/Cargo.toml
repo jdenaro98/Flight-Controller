@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 fc-msgs = { workspace = true, features = ["defmt"] }
 fc-params.workspace = true
+# Only the part that applies a calibration; the fitting runs on the PC.
+fc-calib = { path = "../../crates/fc-calib", default-features = false }
 fc-platform.workspace = true
 fc-core = { workspace = true, features = ["defmt"] }
 fc-frame = { workspace = true, features = ["defmt"] }

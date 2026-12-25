@@ -17,6 +17,8 @@
 //! fc-link param list rate          # stored parameters (M7): show, change, keep
 //! fc-link param set rate.kp 0.2 0.2 0.4 --save
 //! fc-link param export quad.toml   # and `import` puts it on a board
+//! fc-link cal accel                # calibrate (M7): then `cal level`, `cal mag`
+//! fc-link cal check                # how well the calibration fits
 //! ```
 //!
 //! Bench arming (FW-2 WP4): with `--props-off` or `motor-test` the tool also
@@ -25,6 +27,7 @@
 //! on the RC arm switch, and stops a motor test if this tool stops.
 
 mod bench;
+mod cal;
 mod csv;
 mod param;
 mod record;
@@ -99,6 +102,9 @@ enum Cmd {
     /// Read and change the board's stored parameters (ICD-005).
     #[command(subcommand)]
     Param(param::ParamCmd),
+    /// Calibrate the accelerometer and the compass (ICD-005 `cal.*`).
+    #[command(subcommand)]
+    Cal(cal::CalCmd),
     /// Link round trip (M6 WP0) against the board's `link_rtt` example
     /// (`cargo run --release --example link_rtt`). Not for the main firmware.
     Rtt {
@@ -157,6 +163,13 @@ fn main() -> Result<()> {
         };
         return param::run(&port, args.baud, cmd);
     }
+    if let Some(Cmd::Cal(cmd)) = &args.cmd {
+        let port = match &args.port {
+            Some(p) => p.clone(),
+            None => find_stlink()?,
+        };
+        return cal::run(&port, args.baud, cmd);
+    }
 
     let out = args.out.clone().unwrap_or_else(|| {
         let now = SystemTime::now()
@@ -183,7 +196,7 @@ fn main() -> Result<()> {
                 duration: Duration::from_secs_f32(*seconds),
             })
         }
-        Some(Cmd::Rtt { .. } | Cmd::Param(_)) | None => None,
+        Some(Cmd::Rtt { .. } | Cmd::Param(_) | Cmd::Cal(_)) | None => None,
     };
     if args.replay.is_some() && plan.is_some() {
         return Err("motor-test needs a board, not --replay".into());

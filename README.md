@@ -21,6 +21,7 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/crates/fc-core` | Estimation, control, mixing, modes. No hardware access; runs on a laptop |
 | `fsw/crates/fc-drivers` | Sensor drivers on top of `embedded-hal`, portable across chips |
 | `fsw/crates/fc-params` | Runtime parameters: airframe, sensor orientation, gains; their table and flash storage |
+| `fsw/crates/fc-calib` | Sensor calibration: applying it on the board, finding it on the PC |
 | `fsw/crates/fc-param-client` | PC side of the parameter link, for `fc-link`, `fc-hil` and later a configurator |
 | `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
 | `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |

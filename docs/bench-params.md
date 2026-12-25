@@ -57,7 +57,9 @@ Pass: refused with "not while armed". Disarm, `param set` works again, and the
 arm switch has to go off and on before the gate arms.
 
 ## 7. Clean up
-`param defaults --save`, `param list --changed` shows nothing.
+`param defaults --save`, `param list --changed` shows nothing. This also
+removes a sensor calibration; do it before `bench-calibration.md`, or `param
+export` first.
 
 ## Results
 The M7 patches on `293e6a6` with M6 patches 1 to 4, disarmed, no ESC or radio.

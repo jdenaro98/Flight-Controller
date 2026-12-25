@@ -64,7 +64,7 @@ These crates build for both the host and the firmware (all `no_std`):
 | `cobs` | `fc-frame` | 0.3.0 | COBS framing (same version postcard uses) | MIT OR Apache-2.0 |
 | `crc` (+ `crc-catalog`) | `fc-frame`, `fc-params` | 3.4.0 (2.5.0) | CRC-16/IBM-3740 on the link, CRC-32 on stored parameters, table-driven | MIT OR Apache-2.0 |
 | `embedded-storage` | `fc-params`, F767 firmware | 0.3.2 | The `NorFlash` trait parameter storage writes through (M7) | MIT OR Apache-2.0 |
-| `libm` | `fc-core` | 0.2.16 | `no_std` `sqrtf`, `sinf`, `atan2f`, `powf`, ... for the ported Simulink models (FW-3) | MIT OR Apache-2.0 |
+| `libm` | `fc-core`, `fc-calib` | 0.2.16 | `no_std` `sqrtf`, `sinf`, `atan2f`, `powf`, ... for the ported Simulink models (FW-3) | MIT OR Apache-2.0 |
 
 Test-only: `postcard` with `use-std` (`fc-msgs`), `critical-section` with
 `std` and `embassy-futures` 0.1.2 (`fc-platform`), `embedded-hal-mock` 0.11.1

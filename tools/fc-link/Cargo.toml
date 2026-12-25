@@ -13,12 +13,19 @@ publish = false
 [dependencies]
 fc-msgs = { path = "../../fsw/crates/fc-msgs" }
 fc-frame = { path = "../../fsw/crates/fc-frame" }
+fc-calib = { path = "../../fsw/crates/fc-calib" }
+fc-hal = { path = "../../fsw/crates/fc-hal" }
+fc-params = { path = "../../fsw/crates/fc-params" }
 fc-param-client = { path = "../../fsw/crates/fc-param-client" }
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3.4"
 # No libudev: nothing to install on Linux. Port auto-detection by USB ID then
 # only works on macOS and Windows; name the port with --port on Linux.
 serialport = { version = "4.7", default-features = false }
+
+[dev-dependencies]
+# The board's side of the parameter link, for the calibration test.
+fc-core = { path = "../../fsw/crates/fc-core" }
 
 [profile.release]
 debug = 1

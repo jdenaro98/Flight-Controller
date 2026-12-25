@@ -283,6 +283,13 @@ table! {
     "board.imu_rot": board.imu_rot, 0, 11, "ROT", REBOOT;
     "board.mag_rot": board.mag_rot, 0, 11, "ROT", REBOOT;
 
+    // Sensor calibration (`fc-calib`). The drivers read it when they start.
+    "cal.accel_bias": cal.accel_bias, -1.5, 1.5, "m/s2", REBOOT;
+    "cal.accel_scale": cal.accel_scale, 0.9, 1.1, "", REBOOT;
+    "cal.board_level": cal.board_level, -0.35, 0.35, "rad", REBOOT;
+    "cal.mag_offset": cal.mag_offset, -4, 4, "G", REBOOT;
+    "cal.mag_softiron": cal.mag_softiron, -3, 3, "", REBOOT;
+
     // Radio. The receiver driver scales the throttle channel by the map.
     "rc.map": core.ml.rc_map, 0, 16, "channel", REBOOT;
     "ml.mode_slots": core.ml.mode_slots, 1, 8, "mode";
@@ -478,6 +485,11 @@ pub fn validate(p: &VehicleParams, limits: Limits) -> Result<(), &'static str> {
         (0..map.len()).all(|o| map.iter().filter(|&&m| usize::from(m) == o).count() == 1);
     let reachable = map.iter().take(n).all(|&m| m < limits.outputs);
     check(each_once && reachable, "esc.motor_map")?;
+
+    // A matrix that flattens or mirrors the field gives no heading.
+    let [[a, b, c], [d, e, f], [g, h, i]] = p.cal.mag_softiron;
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    check(det > 0.05, "cal.mag_softiron")?;
 
     let ml = &p.core.ml;
     let [sticks_and_switches @ .., nav] = &ml.rc_map;

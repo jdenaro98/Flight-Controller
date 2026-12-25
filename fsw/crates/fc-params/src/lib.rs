@@ -27,4 +27,4 @@ pub use est::EstParams;
 pub use ml::MlParams;
 pub use pos::PosParams;
 pub use rate::RateParams;
-pub use set::{BoardParams, CoreParams, EscParams, VehicleParams};
+pub use set::{BoardParams, CalParams, CoreParams, EscParams, VehicleParams};

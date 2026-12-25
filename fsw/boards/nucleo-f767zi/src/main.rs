@@ -130,10 +130,20 @@ async fn main(spawner: Spawner) {
     board::IMU_EXECUTOR_IRQ.set_priority(board::prio::IMU_EXECUTOR);
     let imu_spawner = IMU_EXECUTOR.start(board::IMU_EXECUTOR_IRQ);
     #[cfg(not(feature = "hil"))]
+    let mag_r_b_s = rotation(vehicle.board.mag_rot).matrix();
+    #[cfg(not(feature = "hil"))]
+    let correction = fc_calib::Correction::new(
+        &vehicle.cal,
+        &fc_hal::rotation::sensor_to_body(
+            rotation(vehicle.board.rot_b_brd),
+            rotation(vehicle.board.imu_rot),
+        ),
+        // On the GPS mast, so relative to the body directly.
+        &mag_r_b_s,
+    );
+    #[cfg(not(feature = "hil"))]
     imu_spawner.spawn(unwrap!(imu::imu_task(
-        board.imu,
-        rotation(vehicle.board.rot_b_brd),
-        rotation(vehicle.board.imu_rot)
+        board.imu, correction
     )));
     imu_spawner.spawn(unwrap!(control::control_task(board.watchdog, vehicle)));
     imu_spawner.spawn(unwrap!(motors::motor_task(board.motors)));
@@ -152,7 +162,8 @@ async fn main(spawner: Spawner) {
         ));
         spawner.spawn(unwrap!(mag::mag_task(
             board::I2c1Device::new(i2c1),
-            rotation(vehicle.board.mag_rot)
+            mag_r_b_s,
+            correction.mag
         )));
         spawner.spawn(unwrap!(baro::baro_task(board::I2c1Device::new(i2c1))));
         spawner.spawn(unwrap!(imu::imu_log()));

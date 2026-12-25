@@ -95,7 +95,11 @@ fn every_vehicle_field_is_listed() {
         .count();
     let listed: usize = TABLE
         .iter()
-        .filter(|d| !d.name.starts_with("board.") && !d.name.starts_with("esc."))
+        .filter(|d| {
+            !["board.", "esc.", "cal."]
+                .iter()
+                .any(|g| d.name.starts_with(g))
+        })
         .map(|d| usize::from(d.len))
         .sum();
     // Fixed: dt of est, ml, pos, att, rate and alloc; g and the four ISA
@@ -187,4 +191,12 @@ fn reboot_parameters_wait() {
     assert_eq!(now.board, boot.board);
     assert_eq!(now.core.ml.rc_map, boot.core.ml.rc_map);
     assert_eq!(now.core.rate.kp[0], 0.3);
+}
+
+/// A soft-iron matrix that flattens the field can't be stored.
+#[test]
+fn a_flattening_soft_iron_is_refused() {
+    let mut p = VehicleParams::default();
+    set(&mut p, "cal.mag_softiron", 8, 0.0);
+    assert_eq!(validate(&p, QUAD), Err("cal.mag_softiron"));
 }

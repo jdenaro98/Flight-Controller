@@ -31,7 +31,8 @@ pub enum ParamCmd {
     },
     /// Keep the parameters in use across power cycles.
     Save,
-    /// Go back to the firmware's defaults.
+    /// Go back to the firmware's defaults. That includes the sensor calibration:
+    /// `export` first to keep it.
     Defaults {
         /// Also forget what is stored.
         #[arg(long)]
@@ -61,7 +62,7 @@ pub enum ParamCmd {
     Reboot,
 }
 
-struct Serial(Box<dyn serialport::SerialPort>);
+pub struct Serial(Box<dyn serialport::SerialPort>);
 
 impl Link for Serial {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -76,6 +77,10 @@ impl Link for Serial {
 }
 
 pub fn run(port: &str, baud: u32, cmd: &ParamCmd) -> Result<()> {
+    execute(connect(port, baud)?, cmd)
+}
+
+pub fn connect(port: &str, baud: u32) -> Result<Client<Serial>> {
     let mut port = serialport::new(port, baud)
         .timeout(Duration::from_millis(5))
         .open()
@@ -87,7 +92,7 @@ pub fn run(port: &str, baud: u32, cmd: &ParamCmd) -> Result<()> {
     while Instant::now() < until {
         let _ = port.read(&mut junk);
     }
-    execute(Client::connect(Serial(port))?, cmd)
+    Ok(Client::connect(Serial(port))?)
 }
 
 fn execute<L: Link>(mut board: Client<L>, cmd: &ParamCmd) -> Result<()> {

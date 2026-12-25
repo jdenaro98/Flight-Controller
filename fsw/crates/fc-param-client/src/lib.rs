@@ -8,7 +8,7 @@
 
 pub mod file;
 
-use fc_frame::{Deframer, MAX_WIRE_LEN};
+use fc_frame::{Deframer, Frame, MAX_WIRE_LEN};
 use fc_msgs::{
     Message, ParamAck, ParamCommand, ParamInfo, ParamRequest, ParamResult, ParamStatus, ParamValue,
     ParamWrite,
@@ -376,25 +376,32 @@ impl<L: Link> Client<L> {
         Ok(self.link.write_all(&buf[..n])?)
     }
 
-    fn receive(&mut self, mut each: impl FnMut(Down)) -> Result<()> {
+    /// Hand over whatever frames have arrived, of any kind: the board's
+    /// ordinary messages, for calibration (`fc-calib`) or a display.
+    pub fn listen(&mut self, mut each: impl FnMut(&Frame)) -> Result<()> {
         let mut buf = [0u8; 4096];
         let n = self.link.read(&mut buf)?;
         for &b in &buf[..n] {
-            let Some(Ok(f)) = self.rx.push(b) else {
-                continue;
-            };
+            if let Some(Ok(f)) = self.rx.push(b) {
+                each(&f);
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, mut each: impl FnMut(Down)) -> Result<()> {
+        self.listen(|f| {
             let d = match f.id {
                 ParamStatus::ID => f.parse().map(Down::Status),
                 ParamInfo::ID => f.parse().map(Down::Info),
                 ParamValue::ID => f.parse().map(Down::Value),
                 ParamAck::ID => f.parse().map(Down::Ack),
-                _ => continue,
+                _ => return,
             };
             if let Ok(d) = d {
                 each(d);
             }
-        }
-        Ok(())
+        })
     }
 }
 
