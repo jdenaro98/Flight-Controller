@@ -208,6 +208,44 @@ pub fn lla_to_ecef(lat_rad: f64, lon_rad: f64, alt_m: f64) -> [f64; 3] {
     ]
 }
 
+/// A local NED frame at a WGS-84 position, f64: the part of `lla_to_ned.m`
+/// that only depends on home, kept so that a GPS fix costs half the f64 trig.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NedFrame {
+    ecef: [f64; 3],
+    sin_lat: f64,
+    cos_lat: f64,
+    sin_lon: f64,
+    cos_lon: f64,
+}
+
+impl NedFrame {
+    pub fn new(lat_rad: f64, lon_rad: f64, alt_m: f64) -> Self {
+        Self {
+            ecef: lla_to_ecef(lat_rad, lon_rad, alt_m),
+            sin_lat: libm::sin(lat_rad),
+            cos_lat: libm::cos(lat_rad),
+            sin_lon: libm::sin(lon_rad),
+            cos_lon: libm::cos(lon_rad),
+        }
+    }
+
+    /// A geodetic position in this frame.
+    pub fn ned(&self, lat_rad: f64, lon_rad: f64, alt_m: f64) -> [f64; 3] {
+        let p = lla_to_ecef(lat_rad, lon_rad, alt_m);
+        let h = &self.ecef;
+        let d = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
+        let (sl, cl) = (self.sin_lat, self.cos_lat);
+        let (so, co) = (self.sin_lon, self.cos_lon);
+        // R_EN columns are N, E, D in ECEF; pos_n = R_ENᵀ d.
+        [
+            -sl * co * d[0] + -sl * so * d[1] + cl * d[2],
+            -so * d[0] + co * d[1] + 0.0 * d[2],
+            -cl * co * d[0] + -cl * so * d[1] + -sl * d[2],
+        ]
+    }
+}
+
 /// WGS-84 geodetic to local NED about home, f64 (`lla_to_ned.m`).
 pub fn lla_to_ned(
     lat_rad: f64,
@@ -217,17 +255,7 @@ pub fn lla_to_ned(
     home_lon: f64,
     home_alt: f64,
 ) -> [f64; 3] {
-    let p = lla_to_ecef(lat_rad, lon_rad, alt_m);
-    let h = lla_to_ecef(home_lat, home_lon, home_alt);
-    let d = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
-    let (sl, cl) = (libm::sin(home_lat), libm::cos(home_lat));
-    let (so, co) = (libm::sin(home_lon), libm::cos(home_lon));
-    // R_EN columns are N, E, D in ECEF; pos_n = R_ENᵀ d.
-    [
-        -sl * co * d[0] + -sl * so * d[1] + cl * d[2],
-        -so * d[0] + co * d[1] + 0.0 * d[2],
-        -cl * co * d[0] + -cl * so * d[1] + -sl * d[2],
-    ]
+    NedFrame::new(home_lat, home_lon, home_alt).ned(lat_rad, lon_rad, alt_m)
 }
 
 /// Angle wrapped to (−π, π] (`atan2(sin a, cos a)`, as the models do it).

@@ -175,8 +175,8 @@ impl Allocation {
         mode: &FlightMode,
         p: &AllocParams,
     ) -> (ActuatorCommand, AllocationStatus, AllocLog) {
-        let mx = self.mixer;
-        let act = |i: usize| p.active(i);
+        let mx = &self.mixer;
+        let n = usize::from(p.num_motors).min(N); // the rest stay at 0
         let tol = 1e-6f32;
 
         let mut cmd = ActuatorCommand {
@@ -222,11 +222,9 @@ impl Allocation {
         // 1. Collective that fits on its own.
         let mut c_lo = 0.0f32;
         let mut c_hi = 1.0f32;
-        for i in 0..N {
-            if act(i) {
-                c_lo = c_lo.max(lo / d[i]);
-                c_hi = c_hi.min(hi / d[i]);
-            }
+        for i in 0..n {
+            c_lo = larger(c_lo, lo / d[i]);
+            c_hi = smaller(c_hi, hi / d[i]);
         }
         let th = v[0].max(c_lo).min(c_hi);
         let mut t: [f32; N] = core::array::from_fn(|i| th * d[i]);
@@ -234,38 +232,37 @@ impl Allocation {
         // 2. Roll/pitch, then yaw, each scaled to fit.
         let mut s_max = if airmode { f32::INFINITY } else { 0.0 };
         let v_rp: [f32; N] = core::array::from_fn(|i| mx.m[i][1] * v[1] + mx.m[i][2] * v[2]);
-        let k_rp = desat_gain(&t, &v_rp, &d, lo, hi, s_max, &act);
-        for i in 0..N {
+        let k_rp = desat_gain(&t, &v_rp, &d, lo, hi, s_max, n);
+        for i in 0..n {
             t[i] += k_rp * v_rp[i];
         }
         if airmode {
-            s_max = shift_range(&t, &d, lo, hi, &act).0.max(0.0);
+            s_max = shift_range(&t, &d, lo, hi, n).0.max(0.0);
         }
         let v_y: [f32; N] = core::array::from_fn(|i| mx.m[i][3] * v[3]);
-        let k_y = desat_gain(&t, &v_y, &d, lo, hi, s_max, &act);
-        for i in 0..N {
+        let k_y = desat_gain(&t, &v_y, &d, lo, hi, s_max, n);
+        for i in 0..n {
             t[i] += k_y * v_y[i];
         }
 
         // 3. Smallest collective shift that fits every motor.
-        let (s_lo, s_hi) = shift_range(&t, &d, lo, hi, &act);
+        let (s_lo, s_hi) = shift_range(&t, &d, lo, hi, n);
         let shift = 0.0f32.max(s_lo).min(s_hi.min(s_max));
-        for i in 0..N {
-            t[i] = if act(i) { (t[i] + shift * d[i]).max(lo).min(hi) } else { 0.0 };
+        for i in 0..n {
+            t[i] = (t[i] + shift * d[i]).max(lo).min(hi);
+        }
+        for v in t.iter_mut().skip(n) {
+            *v = 0.0;
         }
 
         // 4. Inverse thrust curve and idle offset.
         let e = p.thrust_expo;
         let mut u = [0.0f32; N];
-        for i in 0..N {
+        for i in 0..n {
             let one_e = 1.0 - e;
             let den = one_e + crate::math::sqrt(one_e * one_e + 4.0 * e * t[i]);
             let x = 2.0 * t[i] / den.max(f32::EPSILON);
-            u[i] = if act(i) {
-                ((x - p.idle) / (1.0 - p.idle)).max(0.0).min(1.0)
-            } else {
-                0.0
-            };
+            u[i] = ((x - p.idle) / (1.0 - p.idle)).max(0.0).min(1.0);
         }
         cmd.motor = u;
         self.u_prev = u;
@@ -279,7 +276,7 @@ impl Allocation {
         log.thrust_norm = t;
         for r in 0..4 {
             let mut a = 0.0f32;
-            for i in 0..N {
+            for i in 0..n {
                 a += mx.b[r][i] * t[i];
             }
             log.achieved[r] = a;
@@ -291,10 +288,31 @@ impl Allocation {
     }
 }
 
+/// `a.max(b)` for a running maximum `a`: a NaN `b` keeps `a`. Cheaper on the
+/// FPU than `f32::max`, which also has to allow for a NaN `a`.
+#[inline]
+fn larger(a: f32, b: f32) -> f32 {
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `a.min(b)` for a running minimum `a`; see [`larger`].
+#[inline]
+fn smaller(a: f32, b: f32) -> f32 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
 /// Largest k in [0, 1] for which `t + k·v + shift·d` fits `[lo, hi]` on
 /// every active motor for some shift ≤ `s_max` (`desatGain` in
 /// `alloc_step.m`).
-#[allow(clippy::indexing_slicing)] // motor loops 0..N over [f32; N]
+#[allow(clippy::indexing_slicing)] // motor loops 0..n, n <= N, over [f32; N]
 fn desat_gain(
     t: &[f32; N],
     v: &[f32; N],
@@ -302,25 +320,28 @@ fn desat_gain(
     lo: f32,
     hi: f32,
     s_max: f32,
-    act: &impl Fn(usize) -> bool,
+    n: usize,
 ) -> f32 {
+    // Quotients once per motor, not once per pair: this is the most expensive
+    // loop of the 1 kHz step on the F767.
+    let mut up = [0.0f32; N];
+    let mut down = [0.0f32; N];
+    let mut ratio = [0.0f32; N];
+    for i in 0..n {
+        up[i] = (hi - t[i]) / d[i];
+        down[i] = (lo - t[i]) / d[i];
+        ratio[i] = v[i] / d[i];
+    }
     let mut k = 1.0f32;
-    for i in 0..N {
-        if !act(i) {
-            continue;
-        }
-        let up = (hi - t[i]) / d[i];
-        for j in 0..N {
-            if !act(j) {
-                continue;
-            }
-            let a = v[i] / d[i] - v[j] / d[j];
+    for i in 0..n {
+        for j in 0..n {
+            let a = ratio[i] - ratio[j];
             if a > 0.0 {
-                k = k.min(((up - (lo - t[j]) / d[j]) / a).max(0.0));
+                k = smaller(k, larger(0.0, (up[i] - down[j]) / a));
             }
         }
         if s_max.is_finite() && v[i] < 0.0 {
-            k = k.min(((t[i] - lo + s_max * d[i]) / (-v[i])).max(0.0));
+            k = smaller(k, larger(0.0, (t[i] - lo + s_max * d[i]) / (-v[i])));
         }
     }
     k
@@ -328,21 +349,19 @@ fn desat_gain(
 
 /// Collective shifts that bring every active motor of `t + shift·d` into
 /// `[lo, hi]` (`shiftRange`). Empty if `s_lo > s_hi`.
-#[allow(clippy::indexing_slicing)] // motor loops 0..N over [f32; N]
+#[allow(clippy::indexing_slicing)] // motor loops 0..n, n <= N, over [f32; N]
 fn shift_range(
     t: &[f32; N],
     d: &[f32; N],
     lo: f32,
     hi: f32,
-    act: &impl Fn(usize) -> bool,
+    n: usize,
 ) -> (f32, f32) {
     let mut s_lo = f32::NEG_INFINITY;
     let mut s_hi = f32::INFINITY;
-    for i in 0..N {
-        if act(i) {
-            s_lo = s_lo.max((lo - t[i]) / d[i]);
-            s_hi = s_hi.min((hi - t[i]) / d[i]);
-        }
+    for i in 0..n {
+        s_lo = larger(s_lo, (lo - t[i]) / d[i]);
+        s_hi = smaller(s_hi, (hi - t[i]) / d[i]);
     }
     (s_lo, s_hi)
 }
