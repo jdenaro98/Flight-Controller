@@ -162,6 +162,8 @@ Hardware in the loop: the Simulink plant on the PC stands in for the sensors and
 
 **Builds.** Only firmware built with the board crate's `hil` feature acts on the frames in this section. A flight build drops them like any unknown uplink frame, so it can never be flown by a PC. In a `hil` build the IMU, compass, baro, GPS and RC drivers don't run, and the motor driver sends DShot 0 whatever the core commands. Keep the ESC unpowered anyway.
 
+**Parameters.** A `hil` build flies `CoreParams::hil_quad_x_7in()`: the vehicle, radio channel order and switch slots of `harness_closed_loop`'s `quad_x_7in`, not `radio.toml`'s, because the sticks come from the sim's mission script. They are compiled in until parameters can be uploaded (M7), so HIL flies only this vehicle; `fc_hil` compares them with the harness's parameter file and refuses to start on a difference.
+
 **Uplink messages (PC → board).** The ICD-001 messages, exactly as the drivers would publish them, plus a session control:
 
 | Message | ID | When the PC sends it | Board action (`hil` build, session running) |
@@ -173,9 +175,11 @@ Hardware in the loop: the Simulink plant on the PC stands in for the sensors and
 | `BatteryStatus` | 0x40 | When anything but `t_us` changes, and at least every 100 ms | Published on the battery topic |
 | `PropsOffAck` | 0xF3 | Once, right after start | The bench gate needs it before it hands the motors to the core (state 3). Safe here: the `hil` build never drives the ESCs |
 
-**Lockstep.** One step is: the due slow-sensor, RC and battery frames, then the `ImuSample`. The board answers with the `ActuatorCommand` of that step; its `t_us` is the `ImuSample`'s (ICD-004), which is how the PC pairs them. The PC sends the next step only after that reply (or gives up after 100 ms and stops the session). Frames within a step arrive in order on one UART, so the slow sensors are on the bus before the IMU sample that consumes them, as in SIL.
+**Lockstep.** One step is: the due slow-sensor, RC and battery frames, then the `ImuSample`. The board answers with the `ActuatorCommand` of that step; its `t_us` is the `ImuSample`'s (ICD-004), which is how the PC pairs them. The PC sends the next step only after that reply (or gives up after 100 ms and stops the session). Frames within a step arrive in order on one UART, so the slow sensors are on the bus before the IMU sample that consumes them, as in SIL. A frame damaged on the way up gets no reply; the PC may send the step again.
 
 **Time base.** Every `t_us` in the uplink frames is **sim time** (µs from the start of the run, starting at 0 after each `HilControl` start). In a `hil` build the control task passes the step's `ImuSample.t_us` to the flight core and the bench gate as "now", so `dt`, the estimator, mode logic and the RC staleness check all run on sim time, and a slow PC slows the whole vehicle down instead of looking like sensor dropouts. Board time is used only for: the HIL timeout (no `ImuSample` for 500 ms of board time while running: motors off, `HilStatus.timeouts` +1; the bench build's 5 ms IMU timeout is off), the IWDG, `HilStatus.t_us`, and the board's own timing measurements in `LoopStatus` and `HilStatus`.
+
+**Stamps.** The control task takes a slow-sensor, RC or battery message only if it is stamped at most 1 ms after the step's `ImuSample`. That drops what the bus still holds from a longer earlier session, and allows for an IMU model that stamps the middle of its averaging window.
 
 **Board → PC.** As in "What the firmware sends", except: no `ImuSample` echo (the PC made it), `ActuatorCommand` on every step (it is the lockstep reply; `ACTUATOR_LINK_DIV` is 1), and `HilStatus` (0x62) at 1 Hz and after every `HilControl`. The other sensor echoes stay, so a recording of a HIL run reads like a bench run.
 
@@ -190,6 +194,8 @@ Hardware in the loop: the Simulink plant on the PC stands in for the sensors and
 | `dropped` | u32 | count | Frames the board couldn't pass on (queue full), or sensor frames with no session running |
 | `timeouts` | u32 | count | HIL timeouts while running |
 | `in_to_cmd_mean_us`, `in_to_cmd_max_us` | f32 | µs | Last byte of an `ImuSample` frame received → its `ActuatorCommand` published, this second: the board's share of the round trip |
+
+`FlightMode` keeps its telemetry schedule (on a change, at most every 10 ms, and every 100 ms) and follows its step's `ActuatorCommand`, so the PC matches it to a step by `t_us`. A mode shorter than 10 ms can go unreported; `ActuatorCommand.armed` is exact on every step.
 
 **Budget** (worst-case frames, `fc-frame` tests `hil_uplink_fits_the_link` and `hil_downlink_fits_the_link`, 65 % rule): uplink 107.6 kB/s = **53 %** (IMU 30.5 %, `RcInput` at its 500 Hz cap 20.8 %, the rest 2 %; RC every step would be 74 %, hence the cap); downlink 90.6 kB/s = **45 %**. Each direction of the UART is independent.
 

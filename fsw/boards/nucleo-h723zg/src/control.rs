@@ -105,17 +105,29 @@ static THREAD_HEARTBEAT: AtomicU32 = AtomicU32::new(0);
 const MAX_LATENCY_CYCLES: u32 = timing::CPU_HZ / 1000;
 
 /// The model defaults (7" quad-X placeholders) with this board's radio
-/// layout from `radio.toml`.
+/// layout from `radio.toml`. HIL builds take the simulated vehicle's instead,
+/// radio layout included: the sticks come from the sim's mission script.
 fn core_params() -> CoreParams {
+    #[cfg(feature = "hil")]
+    let p = CoreParams::hil_quad_x_7in();
+    #[cfg(not(feature = "hil"))]
     let mut p = CoreParams::default();
     assert_eq!(
         NUM_MOTORS, p.alloc.num_motors,
         "no frame preset for this motor count"
     );
-    p.ml.rc_map = crate::board::RC_MAP;
-    p.ml.mode_slots = crate::board::MODE_SLOTS;
-    p.ml.nav_slots = crate::board::NAV_SLOTS;
+    #[cfg(not(feature = "hil"))]
+    {
+        p.ml.rc_map = crate::board::RC_MAP;
+        p.ml.mode_slots = crate::board::MODE_SLOTS;
+        p.ml.nav_slots = crate::board::NAV_SLOTS;
+    }
     p
+}
+
+/// The bench gate reads the arm switch and throttle on the core's channels.
+fn bench_config() -> BenchConfig {
+    BenchConfig::new(&core_params().ml.rc_map, NUM_MOTORS)
 }
 
 #[embassy_executor::task]
@@ -124,7 +136,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     let mut core = unwrap!(ControlLoop::with_params(core_params()).ok());
     let mut mon = LoopMonitor::new(timing::CPU_HZ, STEP_BUDGET_US);
     let mut thread = ThreadWatch::new(Instant::now());
-    let mut bench = BenchArming::new(BenchConfig::new(&crate::board::RC_MAP, NUM_MOTORS));
+    let mut bench = BenchArming::new(bench_config());
     let mut overran = false;
     let mut telemetry = Telemetry::new();
 
@@ -166,7 +178,7 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
                 }
                 let rc = BUS.rc.latest();
                 #[cfg(feature = "hil")]
-                let rc = rc.filter(|r| r.t_us <= now_us);
+                let rc = rc.filter(|r| r.t_us <= now_us + HIL_STAMP_AHEAD_US);
                 take_inputs(&mut core, rc, now_us);
                 let mut last = wake;
                 let (core_cmd, info) = core.step(&update.msg, |stage| {
@@ -235,13 +247,18 @@ pub async fn control_task(mut wdg: IndependentWatchdog<'static, IWDG1>) {
     }
 }
 
+/// How far a sim message may be stamped ahead of the step's `ImuSample` and
+/// still belong to it. The sim's IMU can stamp the middle of its averaging
+/// window (up to half a step back) while RC and the slow sensors stamp now.
+const HIL_STAMP_AHEAD_US: u64 = 1_000;
+
 /// The newest slow-sensor, RC and battery messages into the core's inputs.
 /// Before a topic's first message the input keeps its default (invalid).
-/// HIL builds take only messages no newer than `now_us` (sim time): after a
+/// HIL builds take only messages no newer than this step (sim time): after a
 /// session start the bus still holds the previous session's last messages,
 /// stamped later than the new session's first steps.
 fn take_inputs(core: &mut ControlLoop, rc: Option<fc_msgs::RcInput>, now_us: u64) {
-    let fresh = |t_us: u64| !cfg!(feature = "hil") || t_us <= now_us;
+    let fresh = |t_us: u64| !cfg!(feature = "hil") || t_us <= now_us + HIL_STAMP_AHEAD_US;
     let i = &mut core.inputs;
     if let Some(m) = BUS.mag.latest().filter(|m| fresh(m.t_us)) {
         i.mag = m;
@@ -295,8 +312,7 @@ impl HilState {
             match c {
                 crate::hil::Control::Start => {
                     *core = unwrap!(ControlLoop::with_params(core_params()).ok());
-                    *bench =
-                        BenchArming::new(BenchConfig::new(&crate::board::RC_MAP, NUM_MOTORS));
+                    *bench = BenchArming::new(bench_config());
                     *telemetry = Telemetry::new();
                     *overran = false;
                     *self = Self::new();
