@@ -235,21 +235,24 @@ fn side_name(up: [f64; 3]) -> &'static str {
 
 fn accel<L: Link>(board: &mut Client<L>, setup: &Setup, opts: &Options) -> Result<Values> {
     let name = |side| side_name(setup.raw.to_body(SixSides::up(side)));
-    println!("Rest the vehicle on each side for 3 seconds, in any order. Ten degrees off is fine.");
+    println!(
+        "Rest the vehicle on each side for about 8 seconds, hands off, in any order. Ten degrees \
+         off is fine."
+    );
     let mut rest = Rest::default();
     let mut six = SixSides::default();
     watch(board, opts.timeout, ImuSample::ID, |s| {
         let Sample::Imu(m) = s else { return None };
         let mean = rest.add(setup.raw.accel(m.accel_b), m.gyro_b)?;
-        let Some(side) = six
-            .sides
-            .iter()
-            .position(Option::is_none)
-            .and(six.add(mean))
-        else {
+        let before = six.sides;
+        let Some(side) = six.add(mean) else {
             println!("  too far off: put it flat on a side");
             return None;
         };
+        // Still on a side that is done: a fresher average, nothing to say.
+        if before[side].is_some() {
+            return None;
+        }
         let left: Vec<_> = (0..6)
             .filter(|&i| six.sides[i].is_none())
             .map(name)
