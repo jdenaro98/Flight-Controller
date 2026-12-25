@@ -2,16 +2,25 @@
 
 **Props off for every step here.** Since FW-3 WP8 the motors get the Rust flight core's command (estimator → mode logic → position → attitude → rate → allocation), behind the FW-2 bench gate (`docs/bench-arming.md`): a motor turns only while **both** the gate (props-off ack, its own arm edge) and mode logic (its arming checks) are armed. A motor test from `fc-link` still takes over while it runs. Every gate disarm (switch, RC lost, 3 overruns, IMU timeout, link timeout during a test) still stops the motors at once, whatever the core says.
 
-Parameters are the 7" quad-X placeholders (`fc-params` defaults) with the radio layout from `fsw/boards/nucleo-h723zg/radio.toml` (AETR, arm AUX1 ch5, mode AUX3 ch7: ANGLE / ANGLE / ACRO, nav AUX4 ch8: none / POS_HOLD / RTL). There's no battery voltage yet, so `BatteryStatus.valid` is false and the battery failsafes can't fire.
+Parameters are the 7" quad-X placeholders (`fc-params` defaults) with the radio layout from the board's `radio.toml` (AETR, arm AUX1 ch5, mode AUX3 ch7: ANGLE / ANGLE / ACRO, nav AUX4 ch8: none / POS_HOLD / RTL). There's no battery voltage yet, so `BatteryStatus.valid` is false and the battery failsafes can't fire.
 
 ## Setup
 
-As `docs/bench-arming.md`: ESC on a current-limited supply, ESC1-4 on PE9 / PE11 / PE13 / PE14, radio on, arm switch off, throttle low. Then:
+As `docs/bench-arming.md`: ESC on a current-limited supply, ESC1-4 on PE9 / PE11 / PE13 / PE14, radio on, arm switch off, throttle low. The bench board since M5 closeout is the **NUCLEO-F767ZI** (`fsw/boards/nucleo-f767zi`); the H723 (`fsw/boards/nucleo-h723zg`) takes the same commands. Then:
 
 ```
-cd fsw/boards/nucleo-h723zg && cargo run --release          # defmt log
+cd fsw/boards/nucleo-f767zi && cargo run --release          # defmt log
 cd tools/fc-link && cargo run --release -- --props-off -o logs/wp8-bench
 ```
+
+Mounting, as the firmware assumes it:
+- **IMU breakout chip face up, X arrow forward** (`board.rs` `IMU_ROT = Roll180`). Face down, flat reads roll ≈ 180°.
+- **WS-M181 GPS/compass puck flat, antenna up, arrow to the nose** (`MAG_ROT = Yaw180`).
+
+Bench rules learnt on the F767 (2026-12-05):
+- **Power-cycle the ESC after any board reset, reflash or debugger halt.** AM32 otherwise ignores DShot until it's power-cycled.
+- **Keep armed props-off runs to 10-15 s.** With no props, desk-coupled vibration feeds the D term, and the commands chatter at ~130 Hz: within a minute the motors get warm and sound rough (`timing-fw3.md`).
+- **Never stop `probe-rs` with `timeout` or `kill`**: it can leave the core halted, which trips the watchdog and then needs the ESC power-cycled. Stop it with Ctrl-C (SIGINT), or leave it running.
 
 New in the defmt log: `core: roll .. pitch .. yaw .. deg, att_valid .., mode .. armed .., checks 0x....` once a second, and `core: mode .. armed .. failsafe ..` on every mode change. `fc-link` shows `bench ARMED flight core` when the gate is armed and writes, besides the FW-2 files:
 
@@ -34,6 +43,8 @@ llvm-size -A ../../target/thumbv7em-none-eabihf/release/nucleo-h723zg   # or: ca
 ```
 Flash = `.vector_table + .text + .rodata + .data`, of 896 KB. AXI RAM = `.data + .bss + .uninit`, of 320 KB. The stack is in DTCM (128 KB).
 
+F767: the same with `nucleo-f767zi`. Flash of 2 MB (the linker may use 1,792 KB; the last sector is kept for parameters), RAM in SRAM1 (368 KB), stack in DTCM (128 KB), DMA buffers in SRAM2 (16 KB).
+
 ## 2. Timing, 10 minutes, everything running
 
 Board flat and still, RC on, GPS antenna connected, `fc-link` recording, gate disarmed (motors at DShot 0 do not change the loop's work: every stage runs every step either way). Run 10 min, then Ctrl-C `fc-link`.
@@ -47,7 +58,7 @@ Board flat and still, RC on, GPS antenna connected, `fc-link` recording, gate di
 | CPU load | defmt `cpu: .. % busy, IMU executor .. %` | record it (worst) |
 | Link | `fc-link` end summary: worst-second load, lost bytes, bad frames, `imu_missed`, `actuator_missed` | worst second ≤ 65 %, 0 lost bytes, 0 bad frames, 0 IMU misses |
 
-Then do it again with the gate and mode logic armed in ANGLE and the throttle at ~30 % for a minute, to catch anything that only runs armed.
+Then do it again with the gate and mode logic armed in ANGLE and the throttle stick at ~45-50 % (a throttle channel ≥ ~0.40, so mode logic leaves landed, see section 5), to catch anything that only runs armed. Keep it short with props off (see Setup).
 
 ## 3. Attitude follows the board
 
@@ -74,7 +85,7 @@ Mode switch on ANGLE, nav switch low. For each, flip the arm switch off then on 
 
 ## 5. ANGLE sign check, per axis
 
-Arm flat in ANGLE, throttle to ~30 % (at the bottom of the stick the mixer has no thrust to take torque from). Tilt by hand to ~15° and back within a few seconds: once mode logic decides it has taken off, the integrators run and wind up against a board that can't respond. Motor order from ICD-005: **1 front right CCW, 2 rear left CCW, 3 front left CW, 4 rear right CW**. Watch `actuator.csv` / the defmt `motors` line, and listen.
+Arm flat in ANGLE, throttle up (at the bottom of the stick the mixer has no thrust to take torque from). Below a throttle channel of ~0.40 (collective < `takeoff_thr_frac` × `hover_thrust` = 0.8 × 0.154) mode logic stays **landed**: integrators frozen, airmode off, the allocation saturated nearly all the time. The signs still show, but the motors sound random. ~30 % stays landed; ~45-50 % takes off. Tilt by hand to ~15° and back within a few seconds: once mode logic decides it has taken off, the integrators run and wind up against a board that can't respond. Motor order from ICD-005: **1 front right CCW, 2 rear left CCW, 3 front left CW, 4 rear right CW**. Watch `actuator.csv` / the defmt `motors` line, and listen.
 
 | Tilt | Low side | Should speed up |
 |---|---|---|
@@ -84,19 +95,19 @@ Arm flat in ANGLE, throttle to ~30 % (at the bottom of the stick the mixer has n
 | Nose up | rear | **2 and 4** |
 | Rotate clockwise (nose right), yaw stick centred | (yaw) | the CW motors **3 and 4**, to push the nose back left |
 
-The host test `fsw/crates/fc-core/tests/bench_signs.rs` runs these same five cases through the whole core (estimator to allocation, armed through mode logic) and passes, so on the board a wrong sign is a sign error in the mixer geometry or `MOTOR_MAP`, not in the controllers (they pass the vectors): check `fsw/boards/nucleo-h723zg/src/motors.rs` `MOTOR_MAP` against `docs/bench-arming.md`'s motor-order test first.
+The host test `fsw/crates/fc-core/tests/bench_signs.rs` runs these same five cases through the whole core (estimator to allocation, armed through mode logic) and passes, so on the board a wrong sign is a sign error in the mixer geometry or `MOTOR_MAP`, not in the controllers (they pass the vectors): check the board's `src/motors.rs` `MOTOR_MAP` against `docs/bench-arming.md`'s motor-order test first.
 
 ## 6. Stopping the motors
 
-Armed in ANGLE, throttle ~30 %:
+Armed in ANGLE, throttle low (idle) unless the row says otherwise:
 
 | Do | Expect |
 |---|---|
 | Arm switch off (kill) | Motors stop at once: `bench: DisarmedSwitch`, core `mode 0` |
-| Radio off | Motors stop within 100 ms (gate `DisarmedRcLost`). Core: `mode 7 failsafe 1`, then disarm on the ground (2 s once it has "taken off", else 10 s) in `mode.csv` |
+| Radio off | Motors stop within ~100 ms of the last RC frame (gate `DisarmedRcLost`; the RC timeout is 100 ms). Core, if it has taken off: `mode 7 failsafe 1`, then disarm on the ground (2 s, else 10 s) in `mode.csv`. Core while **landed**: disarms within ~0.5 s (`mode 0`, `checks 0x0001`; 0.6 s on the F767), no mode 7 (ICD-003 "an RC loss while landed") |
 | Debugger halt (probe-rs / IDE pause) | Watchdog reset within 20 ms, outputs quiet |
 | `cargo run -- motor-test`, then kill `fc-link` mid-test (close the terminal) | Test stops within 500 ms (`DisarmedLinkTimeout`) |
 
 ## Results
 
-Record in `docs/timing-fw3.md` (sizes, the timing table, link numbers) and tick the WP8 checks in the FW-3 plan.
+Record in `docs/timing-fw3.md` (one section per board) (sizes, the timing table, link numbers) and tick the WP8 checks in the FW-3 plan.
