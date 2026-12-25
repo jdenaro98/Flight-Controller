@@ -101,6 +101,8 @@ const CONFIG: ServerConfig = ServerConfig {
         } else {
             motors::OUTPUTS as u8
         },
+        // A real vehicle takes home from GPS.
+        fixed_home: cfg!(feature = "hil"),
     },
     storage: !cfg!(feature = "hil"),
     no_reboot: cfg!(feature = "hil"),

@@ -25,7 +25,7 @@ The same `VehicleState` bus is produced by the plant (truth) and the estimator. 
 | `pos_std_m` | [f32;3] | m | N | | 1-sigma position uncertainty |
 | `on_ground` | bool | | | | Landed detector output |
 
-Stage-1 estimator (`models/fsw/fsw_estimator.slx`, `estimator_step.m`): `rate_b` = `gyro_b` − bias with no extra filtering (the IMU's AAF already filters it). `pos_n(3)` and `vel_n(3)` come from baro + accel and are relative to where the estimator started, assumed to be on the ground at home. GPS altitude is not used yet.
+Stage-1 estimator (`models/fsw/fsw_estimator.slx`, `estimator_step.m`): `rate_b` = `gyro_b` − bias with no extra filtering (the IMU's AAF already filters it). `pos_n(3)` and `vel_n(3)` come from baro + accel and are relative to where the estimator started, assumed to be on the ground at home; the Rust makes the height relative to the arming point ("HomePosition"). GPS altitude is not used yet.
 
 Uncertainty and validity (stage-1 heuristics, no covariance; see `est_status_update.m`):
 - `att_std_rad` shrinks toward `est.att_std_min` (0.5°) while accel aiding is on, grows at 0.3°/s while it is gated off, and steps up 5° on an IMU clip. `att_valid` = initialized and `att_std_rad` < 10° and no clip in the last 1 s.
@@ -48,7 +48,17 @@ Verified (FW-3, M5): the port reproduces the `fsw_estimator` vectors (`hover`, `
 
 Rust: `fc_msgs::HomePosition`, ID 0x21.
 
-Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N` matches the plant's home); 0 = the first good 3D GPS fix (for the target once arming exists). `alt_m` is above the WGS-84 ellipsoid (ICD-000).
+Source (`est.home_source`):
+- **0, from GPS** (flight firmware; the only value it accepts). `est.home_every_arm` chooses when: true (default) = on every arming, false = only on the first one since the flight core started (power-up, a reboot, or applying parameters).
+  - Home is the first fix after arming that gives `pos_valid`, so within 0.1 s at 10 Hz. `pos_n` is relative to it from that step on. Height is 0 where the vehicle was armed, which also takes out the baro drift since power-up.
+  - Before the first arming, home is the first 3D fix after power-up. That is provisional: it only gives `pos_n` an origin.
+  - Armed without a usable fix (ACRO, ANGLE or ALT_HOLD): home is taken when the first good fix arrives, even in flight, so RTL returns to that point, not to the takeoff point. Until then `pos_valid` is false and an RC loss gives FAILSAFE (descend), as before.
+  - Disarmed in the air and armed again within 10 s: the same flight, home stays.
+- **1, fixed** (`est.home_*`): the Simulink models, their vectors and HIL, so `N` matches the plant's home. Arming doesn't move it.
+
+`alt_m` is above the WGS-84 ellipsoid (ICD-000).
+
+Taking home on arming is in the Rust only (`Estimator::request_home`, called by `ControlLoop`): `fsw_estimator` has no arming input. Tests: `fsw/hil/tests/home.rs`.
 
 ## Requirements (to verify in M3)
 - Tilt error < 2° (1σ) in hover with sensor noise and default biases; < 5° during aggressive maneuvers.
@@ -59,5 +69,6 @@ Source (`est.home_source`): 1 = the `est.home_*` parameters (sim default, so `N`
 ## Open items
 - [ ] Decide whether wind estimate lives here or in a separate message.
 - [ ] Decide whether to publish separate "fast attitude" (1 kHz) and "nav" (50-100 Hz) messages if the EKF can't run at 1 kHz on target. The stage-1 complementary estimator runs entirely at 1 kHz, so one 1 kHz VehicleState is enough for now; revisit with the EKF (stage 2).
-- [ ] The target runs with `est.home_source` = 1 (home from the `est.home_*` parameters, the sim default): the board's `core_params()` doesn't override it. Switch it to 0 (first good 3D fix) before position is used outdoors (M8).
+- [x] The target took home from `est.home_*` (the sim's Seattle). Since 2026-12-25 it comes from GPS on arming.
+- [ ] `fsw_estimator` doesn't model home on arming. It would need an `armed` input.
 - [x] VehicleState is single everywhere, including `plant_6dof`'s truth copy, so the truth/estimate switch is a plain switch.

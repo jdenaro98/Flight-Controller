@@ -53,6 +53,7 @@ impl VirtualBoard {
         let cfg = ServerConfig {
             limits: Limits {
                 outputs: fc_params::alloc::MAX_MOTORS as u8,
+                fixed_home: true,
             },
             storage: false,
             no_reboot: true,

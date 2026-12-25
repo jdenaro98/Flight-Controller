@@ -5,7 +5,7 @@
 
 use fc_core::estimator::Estimator;
 use fc_msgs::{BaroSample, GpsFix, ImuSample, MagSample};
-use fc_params::EstParams;
+use fc_params::{CoreParams, EstParams};
 use fc_vectors::{set_dir, Checker, Params, Table, Tol};
 use std::path::Path;
 
@@ -41,7 +41,9 @@ fn defaults_match_model_params() {
         return;
     };
     let j = params(&dir, "hover");
-    let d = EstParams::DEFAULT;
+    // Home is fixed in the models and in HIL, and comes from GPS in flight.
+    assert_eq!(EstParams::DEFAULT.home_source, 0);
+    let d = CoreParams::hil_quad_x_7in().est;
     let mut c = Checker::new("EstParams::DEFAULT vs estimator_params.m");
     // f32 parameters: compare at f32 (the JSON holds the model's singles as
     // doubles, possibly with fewer digits).

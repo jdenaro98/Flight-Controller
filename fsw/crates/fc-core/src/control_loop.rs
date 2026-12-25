@@ -87,6 +87,10 @@ pub const DT_MIN_US: u64 = 250;
 /// integrators shouldn't take one giant step across the gap.
 pub const DT_MAX_US: u64 = 5_000;
 
+/// Armed again this soon after a disarm in the air (kill switch), µs: the
+/// same flight, so home stays where it took off.
+pub const REARM_IN_AIR_US: u64 = 10_000_000;
+
 /// The flight-core stages, in the order they run within a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -273,6 +277,8 @@ pub struct ControlLoop {
     ml_clock: StageClock,
     pos_clock: StageClock,
     out: CoreOutputs,
+    /// When the vehicle was last disarmed in the air.
+    air_disarm_us: Option<TimeUs>,
     /// Slow-to-fast handoffs, held one step (see the module docs).
     held: Held,
 }
@@ -321,6 +327,7 @@ impl ControlLoop {
             ml_clock: StageClock::default(),
             pos_clock: StageClock::default(),
             held: Held::default(),
+            air_disarm_us: None,
             out: CoreOutputs {
                 command: ActuatorCommand::disarmed(0, params.alloc.num_motors),
                 ..Default::default()
@@ -366,12 +373,27 @@ impl ControlLoop {
 
         // Estimator (1 kHz)
         (o.state, o.home) = self.est.step(imu, &i.mag, &i.baro, &i.gps, &p.est, dt_s);
+        if let Some(d) = self.est.home_moved {
+            self.modes.home_moved(d);
+        }
         mark(Stage::Estimator);
 
         // Mode logic (500 Hz)
         if due.mode_logic {
             let d = self.ml_clock.dt(imu.t_us, p.ml.dt);
             let m = self.modes.step(&i.rc, &o.state, &i.battery, &o.demand, &p.ml, d);
+            // Arming takes home from GPS (ICD-002)
+            if m.mode.armed && !o.mode.armed {
+                let same_flight = self
+                    .air_disarm_us
+                    .is_some_and(|t| imu.t_us.saturating_sub(t) < REARM_IN_AIR_US);
+                if !(same_flight && self.est.home_taken) {
+                    self.est.request_home(&p.est);
+                }
+            } else if !m.mode.armed && o.mode.armed {
+                self.est.cancel_home();
+                self.air_disarm_us = (!o.ml_status.landed).then_some(imu.t_us);
+            }
             o.mode = m.mode;
             o.ml_status = m.status;
             o.ml_pos_sp = m.pos_sp;

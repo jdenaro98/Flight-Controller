@@ -22,6 +22,9 @@
 //! [`Estimator::step`] takes it as an argument, so the board can pass the
 //! measured step (~1.022 ms, the ICM-42688's clock) and the vector replay
 //! passes `est.dt`.
+//!
+//! Taking home on arming ([`Estimator::request_home`]) is firmware only. The
+//! models fly with a fixed home (`home_source` = 1), where it does nothing.
 
 use crate::math::{
     self, add, cross, div, mul_mtv, mul_mv, neg, norm, quat_to_dcm, scale, sub, NedFrame, Quat, V3,
@@ -119,8 +122,17 @@ pub struct Estimator {
     pub home_lat: f64,
     pub home_lon: f64,
     pub home_alt: f32,
-    /// Local frame at home, set with the first fix after it: home never moves.
+    /// The local frame the filters work in, set with the first fix. It stays
+    /// put; `home_ne` and `home_h` say where home is in it.
     pub home_frame: Option<NedFrame>,
+    pub home_ne: [f32; 2],
+    pub home_h: f32,
+    /// `h` when home was asked for, while waiting for the fix to take it from.
+    pub home_wait: Option<f32>,
+    /// Home was taken on an arming since the start.
+    pub home_taken: bool,
+    /// The last step moved home by this much, m, in N.
+    pub home_moved: Option<V3>,
 
     // Uncertainty and landed detector
     pub pos_std: V3,
@@ -174,9 +186,27 @@ impl Estimator {
             home_lon: 0.0,
             home_alt: 0.0,
             home_frame: None,
+            home_ne: [0.0; 2],
+            home_h: 0.0,
+            home_wait: None,
+            home_taken: false,
+            home_moved: None,
             pos_std: [p.pos_std_max; 3],
             og_timer: 0.0,
         }
+    }
+
+    /// The vehicle was armed: take home from the next good fix, at the height
+    /// it has now. With `home_every_arm` off, only until that worked once.
+    pub fn request_home(&mut self, p: &EstParams) {
+        if p.home_source != 1 && (p.home_every_arm || !self.home_taken) {
+            self.home_wait = Some(self.h);
+        }
+    }
+
+    /// Disarmed: stop waiting for a fix.
+    pub fn cancel_home(&mut self) {
+        self.home_wait = None;
     }
 
     /// One step (`estimator_step.m`). `mag`, `baro` and `gps` are the latest
@@ -224,7 +254,8 @@ impl Estimator {
             x.gps_age += dt;
         }
 
-        // Home: from the parameters, or from the first good 3D fix
+        // Home: from the parameters, or from the first good 3D fix until the
+        // vehicle is armed
         if !x.home_ok {
             if p.home_source == 1 {
                 x.home_ok = true;
@@ -294,6 +325,26 @@ impl Estimator {
         let rate_b = sub(gyro, x.bias);
         let flags = x.status_update(rate_b, accel, new_gps, gps.h_acc_m, p, dt);
 
+        // Home on arming: this fix. Everything below is relative to it from
+        // here on; the filters don't notice.
+        x.home_moved = None;
+        if let (Some(arm_h), true) = (x.home_wait, new_gps && flags.pos_valid) {
+            x.home_moved = Some([
+                gps_p[0] - x.home_ne[0],
+                gps_p[1] - x.home_ne[1],
+                x.home_h - arm_h,
+            ]);
+            x.home_ne = gps_p;
+            x.home_h = arm_h;
+            x.home_us = gps.t_us;
+            x.home_lat = gps.lat_rad;
+            x.home_lon = gps.lon_rad;
+            // The fix may have come after takeoff; home is on the ground.
+            x.home_alt = gps.alt_m - (x.h - arm_h);
+            x.home_wait = None;
+            x.home_taken = true;
+        }
+
         let vs = VehicleState {
             t_us: imu.t_us,
             q_nb: x.q,
@@ -301,7 +352,11 @@ impl Estimator {
             ang_accel_b: [0.0; 3],
             accel_n,
             vel_n: [x.v_ne[0], x.v_ne[1], -x.vh],
-            pos_n: [x.p_ne[0], x.p_ne[1], -x.h],
+            pos_n: [
+                x.p_ne[0] - x.home_ne[0],
+                x.p_ne[1] - x.home_ne[1],
+                x.home_h - x.h,
+            ],
             gyro_bias_b: x.bias,
             att_valid: flags.att_valid,
             vel_valid: flags.vel_valid,
@@ -590,7 +645,7 @@ impl Estimator {
         let still = (norm(accel_b) - p.g).abs() < p.og_acc_tol
             && max_rate < p.og_rate_tol
             && x.vh.abs() < p.og_vz_tol
-            && x.h < p.og_alt_tol;
+            && x.h - x.home_h < p.og_alt_tol;
         if still {
             x.og_timer = (x.og_timer + dt).min(p.og_time_s);
         } else {

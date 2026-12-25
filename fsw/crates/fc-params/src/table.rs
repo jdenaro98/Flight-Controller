@@ -442,11 +442,12 @@ table! {
     "est.og_alt_tol": core.est.og_alt_tol, 0.05, 50, "m";
     "est.og_time_s": core.est.og_time_s, 0.1, 30, "s";
 
-    // Home
+    // Home. `home_source` 1 and the position are for HIL runs (`Limits`).
     "est.home_source": core.est.home_source, 0, 1, "";
     "est.home_lat_rad": core.est.home_lat_rad, -PI / 2.0, PI / 2.0, "rad";
     "est.home_lon_rad": core.est.home_lon_rad, -PI, PI, "rad";
     "est.home_alt_m": core.est.home_alt_m, -500, 9000, "m";
+    "est.home_every_arm": core.est.home_every_arm, 0, 1, "";
 }
 
 /// What the board can do, for the checks that depend on it.
@@ -454,6 +455,9 @@ table! {
 pub struct Limits {
     /// Motor outputs. HIL has no real outputs, so it may use all 8.
     pub outputs: u8,
+    /// Home may be a fixed position. Only in HIL: a real vehicle's home comes
+    /// from GPS.
+    pub fixed_home: bool,
 }
 
 /// Check the values against each other, which the per-value ranges can't.
@@ -521,6 +525,7 @@ pub fn validate(p: &VehicleParams, limits: Limits) -> Result<(), &'static str> {
         "pos.hover_thrust",
     )?;
     let est = &p.core.est;
+    check(est.home_source != 1 || limits.fixed_home, "est.home_source")?;
     check(est.acc_err_lo < est.acc_err_hi, "est.acc_err_lo")?;
     check(est.att_std_min < est.att_std_max, "est.att_std_min")
 }

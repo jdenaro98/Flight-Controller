@@ -681,6 +681,16 @@ impl ModeLogic {
         }
     }
 
+    /// The origin of `N` moved by `d` (home taken on arming): remembered
+    /// positions stay where they are on the ground.
+    pub fn home_moved(&mut self, d: [f32; 3]) {
+        let [n, e, down] = d;
+        self.hold_xy = [self.hold_xy[0] - n, self.hold_xy[1] - e];
+        self.hold_z -= down;
+        self.rtl_z -= down;
+        self.land_alt -= down;
+    }
+
     /// ALT_HOLD/POS_HOLD vertical (`heightHold`): throttle mid-band holds
     /// (brake, then latch the height), outside it a climb/descent rate.
     /// Landed: climb only above the band, else press down. Returns the
