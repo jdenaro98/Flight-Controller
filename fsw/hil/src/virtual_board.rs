@@ -1,6 +1,6 @@
 //! A board in software: the same flight core and bench gate behind the same
-//! frames as the `hil` firmware (`boards/nucleo-f767zi`: `uplink.rs`,
-//! `hil.rs`, `control.rs`, `main.rs::link`). It checks everything on the PC
+//! frames as the `hil` firmware (`crates/fc-firmware`: `uplink.rs`,
+//! `hil.rs`, `control.rs`, `lib.rs::link`). It checks everything on the PC
 //! side, and Simulink's HIL variant can be brought up on it (port `virtual`)
 //! before a board is connected. It says nothing about the target: no
 //! scheduling, no UART, no Cortex-M7 arithmetic.

@@ -5,7 +5,15 @@ A from-scratch quadcopter flight controller. Flight software is written in Rust
 Simulink, and the hardware is meant to be swappable: the flight software never
 knows which board or sensors it is running on.
 
-Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
+Supported boards, both Cortex-M7:
+
+| Board | Chip | Clock | Status |
+|---|---|---|---|
+| **NUCLEO-F767ZI** | STM32F767ZI | 216 MHz | Current bench board, all features |
+| **NUCLEO-H723ZG** | STM32H723ZG | 520 MHz | Same firmware, but parameters and calibration are lost at reset (no storage yet). Not run on a board since 2026-11 |
+
+The long-term target is a custom board, with one flight software release line
+for both chip families.
 
 ## Layout
 
@@ -17,13 +25,14 @@ Current target: **NUCLEO-H723ZG** (STM32H723ZG, Cortex-M7, 520 MHz).
 | `fsw/crates/fc-msgs` | Message types from the ICDs, shared by everything |
 | `fsw/crates/fc-platform` | Topic bus: drivers publish messages, the flight software, link and logger subscribe. Uses embassy but no chip |
 | `fsw/crates/fc-frame` | Frame format of the engineering/HIL link (ICD-007): COBS, postcard, CRC-16 |
-| `fsw/crates/fc-hal` | Traits a board must provide (IMU, GPS, motors, ...) |
+| `fsw/crates/fc-hal` | Sensor rotation type |
+| `fsw/crates/fc-firmware` | The firmware every board runs: tasks, link, stored parameters, startup. What differs per chip family is in `src/chip/` |
 | `fsw/crates/fc-core` | Estimation, control, mixing, modes. No hardware access; runs on a laptop |
 | `fsw/crates/fc-drivers` | Sensor drivers on top of `embedded-hal`, portable across chips |
 | `fsw/crates/fc-params` | Runtime parameters: airframe, sensor orientation, gains; their table and flash storage |
 | `fsw/crates/fc-calib` | Sensor calibration: applying it on the board, finding it on the PC |
 | `fsw/crates/fc-param-client` | PC side of the parameter link, for `fc-link`, `fc-hil` and later a configurator |
-| `fsw/boards/<board>` | The only board-specific code: pins, clocks, which drivers to use |
+| `fsw/boards/<board>` | The only board-specific code: pins, clocks, memory layout, sensor mounting |
 | `fsw/sil` | Software-in-the-loop harness: runs `fc-core` on the host against the models |
 | `fsw/vectors` | Host-only reader for the Simulink back-to-back vectors in `models/test-vectors/`; the `fc-core` tests use it to check each Rust port against its model (vectors are gitignored: regenerate them in MATLAB, then `FC_VECTORS_REQUIRED=1 cargo test`) |
 | `hw/<board>` | CubeMX `.ioc` used to plan pins and clocks. Code generation is not used |
@@ -45,10 +54,10 @@ Versions, licenses and the full list of tools and dependencies are in
    ```
 4. Flash the Nucleo (plug in the ST-LINK USB port):
    ```sh
-   cd fsw/boards/nucleo-h723zg
+   cd fsw/boards/nucleo-f767zi   # or nucleo-h723zg
    cargo run --release
    ```
-   The three user LEDs cycle, `NUCLEO-H723ZG up` prints in the terminal, then
+   The three user LEDs cycle, `NUCLEO-F767ZI up` (or `NUCLEO-H723ZG up`) prints in the terminal, then
    `imu: ICM-42688-P up` and, after a second of keeping the board still, the
    measured gyro bias. Once a second the IMU logs its health and timing
    (`imu: 1000 samples, 0 invalid, ...`) and a topic-bus check logs
@@ -78,6 +87,6 @@ Versions, licenses and the full list of tools and dependencies are in
 
 ## Using CubeMX
 
-Open `hw/nucleo-h723zg/FlightController.ioc` to plan pin assignments or check
-the clock tree, then copy those choices into `fsw/boards/nucleo-h723zg`. Don't
-press "Generate Code"; if you do, `.gitignore` keeps the output out of git.
+Open `hw/<board>/FlightController.ioc` to plan pin assignments or check the
+clock tree, then copy those choices into `fsw/boards/<board>`. Don't press
+"Generate Code"; if you do, `.gitignore` keeps the output out of git.

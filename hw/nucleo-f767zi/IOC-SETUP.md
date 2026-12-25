@@ -44,7 +44,7 @@ CubeMX should turn on **Power Over-Drive** (RCC parameters) and pick 7 flash wai
 | MPU region 0 | ST's default background region: enable, base 0x00000000, size 4 GB, sub-region disable 0x87, TEX level 0, no access, instruction access disabled, shareable, not cacheable, not bufferable |
 | MPU region 1 | enable, **base 0x2007C000, size 16 KB** (SRAM2, the `.dma_buffers` region), TEX level 1, **not cacheable, not bufferable**, shareable, full access, instruction access disabled |
 
-On the H723 region 1 was 0x30000000 / 32 KB (D2 SRAM). Must match `memory.x` and `src/memory.rs`.
+On the H723 region 1 was 0x30000000 / 32 KB (D2 SRAM). Must match `memory.x` and `fsw/crates/fc-firmware/src/chip/f767.rs`.
 
 ## 5. Pins and peripherals
 CubeMX often picks a different default pin for a signal. For each row, click the **pin** in the chip view and pick the signal, or check the pin in the peripheral's GPIO Settings tab afterwards.

@@ -1,9 +1,9 @@
-//! RC input (FW-2 WP3): ExpressLRS receiver speaking CRSF on USART1.
+//! RC input (FW-2 WP3): ExpressLRS receiver speaking CRSF.
 //!
 //! RX is a DMA ring buffer in `.dma_buffers` with idle-line detection, like
 //! the GPS (`gps.rs`): the receiver sends each frame as one burst, so a read
 //! returns about one character time (24 µs) after the frame's last byte. That
-//! read time is the `RcInput` timestamp. TX is wired (PB6) and owned here, but
+//! read time is the `RcInput` timestamp. TX is wired and owned here, but
 //! nothing is sent yet; telemetry to the radio is later work.
 //!
 //! The task runs in thread mode. Each channels frame becomes an `RcInput` on
@@ -28,19 +28,19 @@ const POLL: Duration = Duration::from_millis(10);
 const LOG_EVERY: Duration = Duration::from_secs(1);
 
 #[embassy_executor::task]
-pub async fn rc_task(uart: Uart<'static, Async>) {
+pub async fn rc_task(uart: Uart<'static, Async>, rc_map: [u8; 7]) {
     // TX kept for CRSF telemetry later.
     let (_tx, rx) = uart.split();
     let ring = memory::dma_buffer!([u8; RX_RING] = [0; RX_RING]);
     let mut rx = rx.into_ring_buffered(ring);
 
     let mut parser = Parser::new();
-    let mut tracker = RcTracker::new(&board::RC_MAP, board::RC_TIMEOUT_US);
+    let mut tracker = RcTracker::new(&rc_map, board::RC_TIMEOUT_US);
     let mut stats = Stats::default();
     let mut buf = [0u8; 128];
     let mut next_log = Instant::now() + LOG_EVERY;
     info!(
-        "rc: CRSF on USART1 at {} baud, timeout {} ms",
+        "rc: CRSF at {} baud, timeout {} ms",
         board::RC_BAUD,
         board::RC_TIMEOUT_US / 1000
     );

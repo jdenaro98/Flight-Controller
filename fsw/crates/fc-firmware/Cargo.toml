@@ -1,0 +1,49 @@
+[package]
+name = "fc-firmware"
+description = "The firmware shared by all boards: tasks, link, stored parameters, startup"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+# Built through a board (`boards/<name>`), which picks the chip feature here and
+# the exact part on embassy-stm32. It doesn't build by itself.
+
+[dependencies]
+fc-msgs = { workspace = true, features = ["defmt"] }
+fc-params.workspace = true
+# Only the part that applies a calibration; the fitting runs on the PC.
+fc-calib = { path = "../fc-calib", default-features = false }
+fc-platform.workspace = true
+fc-core = { workspace = true, features = ["defmt"] }
+fc-frame = { workspace = true, features = ["defmt"] }
+embassy-futures = "0.1"
+fc-hal = { workspace = true, features = ["defmt"] }
+fc-drivers = { workspace = true, features = ["defmt"] }
+embedded-hal-bus = { version = "0.3", features = ["async"] }
+# Shared I2C1 (compass + baro) behind an async mutex.
+embassy-embedded-hal = "0.6"
+embassy-sync = "0.8"
+# The flash traits fc-params stores through (M7).
+embedded-storage = "0.3"
+# No `memory-x`: each board has its own memory.x (stack in DTCM, DMA buffers in
+# a non-cacheable SRAM).
+# Time driver pinned to TIM12 so TIM1/TIM8 stay free for motors.
+embassy-stm32 = { version = "0.6", features = ["time-driver-tim12", "exti", "defmt", "unstable-pac"] }
+# `trace`: poll start/idle hooks for the CPU load measurement (timing.rs, FW-1 WP8).
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt", "trace"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+defmt = "1"
+
+[features]
+# The chip family (src/chip/). Exactly one.
+f767 = []
+h723 = []
+# Hardware in the loop, see the board crates.
+hil = []
+
+[build-dependencies]
+# Reads radio.toml (build.rs).
+toml = "0.9"

@@ -1,4 +1,4 @@
-//! Motor output (FW-2 WP2): DShot600 on TIM1 CH1-CH4 (PE9, PE11, PE13, PE14).
+//! Motor output (FW-2 WP2): DShot600 on TIM1 CH1-CH4.
 //!
 //! [`motor_task`] runs on the IMU executor next to the control loop. It wakes
 //! on every `ActuatorCommand` the control task publishes, turns it into four
@@ -34,7 +34,8 @@
 //! is started: the idle row goes first, then bit 0 is loaded into the preload
 //! registers on the next update event and made active on the one after.
 
-use crate::board::{Irqs, MotorPort};
+use crate::board::MotorPort;
+use crate::chip::MotorIrqs;
 use crate::memory;
 use crate::timing;
 use crate::BUS;
@@ -54,21 +55,6 @@ use fc_platform::timing::{cycles_to_us, Window};
 pub const OUTPUTS: usize = 4;
 /// Bit rate. AM32 accepts DShot300 and DShot600.
 pub const SPEED: dshot::Speed = dshot::Speed::DShot600;
-/// Default for ICD-005 `esc.motor_map`: flight-core motor index → output
-/// (0 = TIM1 CH1 = PE9). A stored value replaces it (M7). Fix the motor order here (WP4 checks), not
-/// in the mixer.
-///
-/// Bench 2026-12-05 (F767 harness, `fc-link motor-test`, props off): output 0
-/// (PE9 / D6) spins front left, output 1 (PE11 / D5) rear right, output 2
-/// (PE13 / D3) front right, output 3 (PE14 / D38) rear left. So ICD-005
-/// motor 1 (FR) is output 2, 2 (RL) output 3, 3 (FL) output 0, 4 (RR)
-/// output 1. Spin directions matched ICD-005 with no reversal. (The H723
-/// bench on 2026-11-11 had a different harness order: `[1, 2, 3, 0]`.)
-pub const MOTOR_MAP: [u8; OUTPUTS] = [2, 3, 0, 1];
-const _: () = assert!(
-    dshot::motor_map_ok(&MOTOR_MAP),
-    "esc.motor_map must be a permutation"
-);
 
 /// The parameters this driver uses (ICD-005, M7).
 #[derive(Clone, Copy)]
@@ -190,7 +176,7 @@ pub async fn motor_task(port: MotorPort) {
             FRAME_TIMEOUT,
             pwm.waveform_up_multi_channel(
                 dma.reborrow(),
-                Irqs,
+                MotorIrqs,
                 Channel::Ch1,
                 Channel::Ch4,
                 &buf[..],

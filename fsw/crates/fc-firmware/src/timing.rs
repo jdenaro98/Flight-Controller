@@ -1,8 +1,8 @@
 //! Timing instrumentation (FW-1 WP8), all on the DWT cycle counter (`CYCCNT`,
-//! 520 MHz, ~2 ns per count, wraps every 8.3 s).
+//! at the core clock; wraps every 19.9 s at 216 MHz, 8.3 s at 520 MHz).
 //!
-//! - [`ImuEdgeStamp`] runs first in the EXTI15_10 interrupt, before embassy's
-//!   own handler, and stores `CYCCNT` when the IMU's INT1 line (15) fired. The
+//! - [`ImuEdgeStamp`] runs first in the IMU line's EXTI interrupt, before embassy's
+//!   own handler, and stores `CYCCNT` when the IMU's INT1 line fired. The
 //!   IMU task uses it to measure edge → wake and edge → publish latency and to
 //!   date each sample at the edge rather than at the wake.
 //! - The executor trace hooks (`embassy-executor` feature `trace`) count the
@@ -21,12 +21,9 @@ use embassy_stm32::interrupt::typelevel;
 use embassy_stm32::pac::EXTI;
 use fc_platform::timing::Busy;
 
-/// Core clock, the rate `CYCCNT` counts at (`board::config`).
-pub const CPU_HZ: u32 = 520_000_000;
+/// Core clock, the rate `CYCCNT` counts at.
+pub use crate::chip::CPU_HZ;
 const CYCLES_PER_US: u32 = CPU_HZ / 1_000_000;
-
-/// The IMU's INT1 is on PD15, EXTI line 15.
-const IMU_EXTI_LINE: u32 = 15;
 
 /// Start the cycle counter. Call once at boot, before the executors start.
 pub fn init(dcb: &mut DCB, dwt: &mut DWT) {
@@ -58,15 +55,16 @@ pub fn imu_edge() -> (u32, u32) {
     (n, IMU_EDGE_CYCLES.load(Ordering::Relaxed))
 }
 
-/// Bound to EXTI15_10 ahead of embassy's EXTI handler (`board::Irqs`), so the
-/// pending bit for line 15 is still set when it runs. GPS PPS (line 10)
-/// shares the vector and is ignored here.
-pub struct ImuEdgeStamp;
+/// Stamps the IMU's INT1 edges; `LINE` is INT1's EXTI line. The board binds it
+/// ahead of embassy's EXTI handler on the same vector, so the line's pending
+/// bit is still set when it runs. Other lines on the vector (GPS PPS) are
+/// ignored here.
+pub struct ImuEdgeStamp<const LINE: u8>;
 
-impl typelevel::Handler<typelevel::EXTI15_10> for ImuEdgeStamp {
+impl<const LINE: u8, I: typelevel::Interrupt> typelevel::Handler<I> for ImuEdgeStamp<LINE> {
     unsafe fn on_interrupt() {
         let t = DWT::cycle_count();
-        if EXTI.pr(0).read().0 & (1 << IMU_EXTI_LINE) != 0 {
+        if EXTI.pr(0).read().0 & (1 << LINE) != 0 {
             IMU_EDGE_CYCLES.store(t, Ordering::Relaxed);
             IMU_EDGE_COUNT.fetch_add(1, Ordering::Release);
         }
