@@ -212,6 +212,7 @@ dependencies = [
  "ctrlc",
  "fc-frame",
  "fc-msgs",
+ "fc-param-client",
  "serialport",
 ]
 
@@ -221,6 +222,14 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+]
+
+[[package]]
+name = "fc-param-client"
+version = "0.1.0"
+dependencies = [
+ "fc-frame",
+ "fc-msgs",
 ]
 
 [[package]]

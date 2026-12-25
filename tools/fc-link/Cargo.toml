@@ -13,6 +13,7 @@ publish = false
 [dependencies]
 fc-msgs = { path = "../../fsw/crates/fc-msgs" }
 fc-frame = { path = "../../fsw/crates/fc-frame" }
+fc-param-client = { path = "../../fsw/crates/fc-param-client" }
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3.4"
 # No libudev: nothing to install on Linux. Port auto-detection by USB ID then

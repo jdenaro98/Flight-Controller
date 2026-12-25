@@ -7,7 +7,7 @@
 
 use crate::fly::Pacer;
 use crate::session::{Inputs, Session};
-use crate::{params, Error, Result};
+use crate::{Error, Result};
 use fc_core::control_loop::{ControlLoop, CoreParams};
 use fc_msgs::FlightMode;
 use fc_vectors::Table;
@@ -41,8 +41,8 @@ pub struct Vectors {
 }
 
 impl Vectors {
-    /// Load `<dir>/<run>_*.csv` and check the parameters they were flown with
-    /// against the board's.
+    /// Load `<dir>/<run>_*.csv` and the parameters they were flown with, which
+    /// [`replay`] puts on the board.
     pub fn load(dir: &Path, run: &str) -> Result<Self> {
         let json = dir.join(format!("{run}_fsw_params.json"));
         if !json.is_file() {
@@ -50,14 +50,6 @@ impl Vectors {
                 "{} not found: the vectors are gitignored, write them with \
                  models/harness/run_harness_closed_loop_tests.m (test 9)",
                 json.display()
-            )));
-        }
-        let d = params::differences(&json);
-        if !d.is_empty() {
-            return Err(Error::Setup(format!(
-                "{run} was flown with other parameters than the hil firmware has built in \
-                 (CoreParams::hil_quad_x_7in):\n  {}",
-                d.join("\n  ")
             )));
         }
         Self::with_params(dir, run, fc_sil::load_params(&json))
@@ -169,7 +161,7 @@ pub fn replay(
     let mut seen = vec![false; v.mode.len()];
     let mut pacer = Pacer::new(pace_hz);
 
-    s.start()?;
+    s.start_with(v.reference.params())?;
     let start = std::time::Instant::now();
     for (k, &event) in near_event.iter().enumerate() {
         let i = v.inputs(k);

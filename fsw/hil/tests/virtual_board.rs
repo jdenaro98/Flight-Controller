@@ -3,11 +3,14 @@
 
 use fc_core::control_loop::CoreParams;
 use fc_hil::fly::{self, Loop};
-use fc_hil::port::{self, LINK_BAUD, VIRTUAL};
+use fc_hil::port::{self, Port, LINK_BAUD, VIRTUAL};
 use fc_hil::replay::{self, Vectors};
 use fc_hil::session::Session;
+use fc_hil::virtual_board::VirtualBoard;
 use fc_hil::{faults, ffi, report};
 use fc_msgs::{ActuatorCommand, FlightMode};
+use fc_param_client::{file, Client};
+use fc_params::table::TABLE;
 use std::ffi::CString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -364,4 +367,143 @@ fn simulink_vectors_on_the_virtual_board() {
     let r = replay::replay(&mut session(), v, None, None).unwrap();
     println!("{r:?}");
     assert!(r.passed());
+}
+
+/// A board behind a link that loses and damages frames.
+struct Lossy {
+    board: VirtualBoard,
+    /// Drop or damage every nth transfer in each direction.
+    every: usize,
+    n: usize,
+}
+
+impl Lossy {
+    fn new(every: usize) -> Self {
+        Self {
+            board: VirtualBoard::new(),
+            every,
+            n: 0,
+        }
+    }
+    fn hit(&mut self) -> bool {
+        self.n += 1;
+        self.n % self.every == 0
+    }
+}
+
+impl fc_param_client::Link for Lossy {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // Small pieces, so a hit costs a few frames and not a whole listing.
+        let end = buf.len().min(100);
+        let n = self.board.read(&mut buf[..end])?;
+        if n > 0 && self.hit() {
+            buf[n / 2] ^= 0x10;
+        }
+        Ok(n)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.hit() {
+            return Ok(());
+        }
+        self.board.write_all(bytes)
+    }
+}
+
+#[test]
+fn parameters_over_a_bad_link() {
+    for every in [usize::MAX, 7] {
+        let mut c = Client::connect(Lossy::new(every)).unwrap();
+        let ps = c.params().unwrap();
+        assert_eq!(ps.len(), TABLE.len());
+        for (p, d) in ps.iter().zip(TABLE) {
+            assert_eq!((p.name.as_str(), p.unit.as_str()), (d.name, d.unit));
+            assert_eq!(p.values.len(), usize::from(d.len));
+            assert!(p.is_default());
+        }
+        c.stage("rate.kp", &[0.25, 0.25, 0.5]).unwrap();
+        c.stage("ml.rtl_alt", &[30.0]).unwrap();
+        assert!(c.status().unwrap().staged);
+        c.apply().unwrap();
+        let s = c.status().unwrap();
+        assert!(!s.staged && s.unsaved);
+        let ps = c.params().unwrap();
+        let kp = ps.iter().find(|p| p.name == "rate.kp").unwrap();
+        assert_eq!(kp.values, [0.25, 0.25, 0.5]);
+        assert!(!kp.is_default());
+
+        // A file made from this board puts another one in the same state.
+        let text = file::write(ps.iter().filter(|p| !p.is_default()));
+        let mut other = Client::connect(Lossy::new(every)).unwrap();
+        for (name, values) in file::read(&text).unwrap() {
+            other.stage(&name, &values).unwrap();
+        }
+        other.apply().unwrap();
+        assert_eq!(other.params().unwrap(), ps);
+    }
+}
+
+#[test]
+fn refusals_say_why() {
+    let mut c = Client::connect(Lossy::new(usize::MAX)).unwrap();
+    let e = |r: Result<(), fc_param_client::Error>| r.unwrap_err().to_string();
+    assert_eq!(e(c.stage("rate.kq", &[1.0])), "no parameter is called rate.kq");
+    assert_eq!(e(c.stage("rate.kp", &[1.0])), "rate.kp takes 3 value(s), not 1");
+    assert_eq!(e(c.stage("rate.kp", &[1.0, 99.0, 1.0])), "rate.kp: out of range");
+    c.discard().unwrap();
+    c.stage("batt.v_crit", &[3.9]).unwrap();
+    assert_eq!(
+        e(c.apply()),
+        "batt.v_crit: doesn't fit together with the other values"
+    );
+    c.discard().unwrap();
+    assert!(e(c.save()).contains("doesn't store parameters"));
+}
+
+/// What M6 couldn't do: another vehicle, without rebuilding the firmware. The
+/// board and the PC core only agree if every parameter arrived.
+#[test]
+fn flies_other_parameters_after_an_upload() {
+    let mut p = CoreParams::hil_quad_x_7in();
+    p.rate.kp = [0.15, 0.17, 0.35];
+    p.att.kp[0] = 15.0;
+    p.ml.rtl_alt = 9.0;
+    p.est.ki = 0.02;
+    p.alloc.motor_pos_b[0][0] = 0.13;
+    let mut s = session();
+    let changed = fly::fly_with(&mut s, p, fly::FLIGHT_S, None).unwrap();
+    assert_eq!(changed.motor_worst, 0.0);
+    assert_eq!((changed.armed_differs, changed.modes_differ), (0, 0));
+    assert!(changed.max_altitude_m > 8.0, "the new RTL altitude");
+    // And back, although the first run's parameters are still on the board.
+    let f = fly::fly(&mut s, 12.0, None).unwrap();
+    assert_eq!((f.motor_worst, f.modes_differ), (0.0, 0));
+}
+
+/// A hex on the board's flight core: geometry, motor count, spin directions.
+#[test]
+fn a_hex_can_be_uploaded() {
+    let mut p = CoreParams::hil_quad_x_7in();
+    p.alloc.num_motors = 6;
+    // ICD-005 HEX_X.
+    let deg = [90.0f32, -90.0, -30.0, 150.0, 30.0, -150.0];
+    let dir = [-1.0, 1.0, -1.0, 1.0, 1.0, -1.0];
+    for i in 0..6 {
+        let a = deg[i].to_radians();
+        p.alloc.motor_pos_b[i] = [0.2 * a.cos(), 0.2 * a.sin(), 0.0];
+        p.alloc.motor_axis_b[i] = [0.0, 0.0, -1.0];
+        p.alloc.motor_dir[i] = dir[i];
+    }
+    let mut s = session();
+    s.start_with(&p).unwrap();
+    let mut pc = fc_core::control_loop::ControlLoop::with_params(p).unwrap();
+    let mut plant = fly::Plant::new();
+    for _ in 0..500 {
+        let i = plant.sense();
+        let got = s.step(&i).unwrap();
+        let c = &mut pc.inputs;
+        (c.mag, c.baro, c.gps, c.rc, c.battery) = (i.mag, i.baro, i.gps, i.rc, i.battery);
+        let (want, _) = pc.step(&i.imu, |_| {});
+        assert_eq!((got.num_motors, got.motor), (6, want.motor));
+        plant.advance(&got);
+    }
 }

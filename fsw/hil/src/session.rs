@@ -2,7 +2,8 @@
 //! board reported meanwhile.
 
 use crate::port::Port;
-use crate::{Error, Result};
+use crate::{params, Error, Result};
+use fc_core::control_loop::CoreParams;
 use fc_frame::{Deframer, Frame, MAX_WIRE_LEN};
 use fc_msgs::{
     ActuatorCommand, BaroSample, BatteryStatus, BenchStatus, FlightMode, GpsFix, HilControl,
@@ -191,6 +192,20 @@ impl Session {
         }
     }
 
+    /// [`Session::start`] on a board that flies `p`: uploads what differs
+    /// first (M7).
+    pub fn start_with(&mut self, p: &CoreParams) -> Result<()> {
+        // Ends a session an earlier program left running, armed perhaps, and
+        // shows that this is HIL firmware: a flight build must not get the
+        // simulator's parameters.
+        self.port.write_all(&[0])?;
+        self.rx = Receiver::default();
+        self.send(&HilControl::stop())?;
+        self.wait_hil(|h| !h.running)?;
+        params::upload(&mut *self.port, p)?;
+        self.start()
+    }
+
     /// Put the board's flight core in its boot state and let it take sensor
     /// frames. Fails if nothing answers, or the firmware isn't a `hil` build.
     pub fn start(&mut self) -> Result<()> {
@@ -199,16 +214,28 @@ impl Session {
         self.port.write_all(&[0])?;
         self.rx = Receiver::default();
         self.send(&HilControl::start())?;
+        self.wait_hil(|h| h.running && h.imu_frames == 0)?;
+        // Counted from here: whatever was in flight before the start isn't
+        // this session's.
+        let hil = self.rx.stats.hil;
+        self.rx.stats = Stats {
+            hil,
+            ..Stats::default()
+        };
+        self.rx.command = None;
+        self.rx.modes.clear();
+        self.sent = Sent::default();
+        self.running = true;
+        self.send(&PropsOffAck::new())
+    }
+
+    /// Wait for a `HilStatus` that satisfies `ok`.
+    fn wait_hil(&mut self, ok: impl Fn(&HilStatus) -> bool) -> Result<()> {
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
             self.poll()?;
-            if self
-                .rx
-                .stats
-                .hil
-                .is_some_and(|h| h.running && h.imu_frames == 0)
-            {
-                break;
+            if self.rx.stats.hil.as_ref().is_some_and(&ok) {
+                return Ok(());
             }
             if Instant::now() > deadline {
                 return Err(Error::NoBoard(if self.rx.frames > 0 {
@@ -222,18 +249,6 @@ impl Session {
                 }));
             }
         }
-        // Counted from here: whatever was in flight before the start isn't
-        // this session's.
-        let hil = self.rx.stats.hil;
-        self.rx.stats = Stats {
-            hil,
-            ..Stats::default()
-        };
-        self.rx.command = None;
-        self.rx.modes.clear();
-        self.sent = Sent::default();
-        self.running = true;
-        self.send(&PropsOffAck::new())
     }
 
     /// One lockstep step. Returns the board's command for it.

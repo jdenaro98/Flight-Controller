@@ -14,6 +14,9 @@
 //! fc-link motor-test -m 3 -v 0.12  # motor 3 only, 12 %
 //! fc-link rtt                      # link round trip vs the link_rtt example (M6 WP0)
 //! fc-link rtt --rate 1000          # 1 kHz stream instead of lockstep
+//! fc-link param list rate          # stored parameters (M7): show, change, keep
+//! fc-link param set rate.kp 0.2 0.2 0.4 --save
+//! fc-link param export quad.toml   # and `import` puts it on a board
 //! ```
 //!
 //! Bench arming (FW-2 WP4): with `--props-off` or `motor-test` the tool also
@@ -23,6 +26,7 @@
 
 mod bench;
 mod csv;
+mod param;
 mod record;
 mod rtt;
 
@@ -92,6 +96,9 @@ enum Cmd {
         #[arg(long, short, default_value_t = 3.0)]
         seconds: f32,
     },
+    /// Read and change the board's stored parameters (ICD-005).
+    #[command(subcommand)]
+    Param(param::ParamCmd),
     /// Link round trip (M6 WP0) against the board's `link_rtt` example
     /// (`cargo run --release --example link_rtt`). Not for the main firmware.
     Rtt {
@@ -143,6 +150,14 @@ fn main() -> Result<()> {
         });
     }
 
+    if let Some(Cmd::Param(cmd)) = &args.cmd {
+        let port = match &args.port {
+            Some(p) => p.clone(),
+            None => find_stlink()?,
+        };
+        return param::run(&port, args.baud, cmd);
+    }
+
     let out = args.out.clone().unwrap_or_else(|| {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -168,7 +183,7 @@ fn main() -> Result<()> {
                 duration: Duration::from_secs_f32(*seconds),
             })
         }
-        Some(Cmd::Rtt { .. }) | None => None,
+        Some(Cmd::Rtt { .. } | Cmd::Param(_)) | None => None,
     };
     if args.replay.is_some() && plan.is_some() {
         return Err("motor-test needs a board, not --replay".into());

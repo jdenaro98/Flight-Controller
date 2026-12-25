@@ -22,8 +22,9 @@ extern "C" {
 void *fc_hil_open(const char *port);
 
 /* fc_hil_open on the port named by FC_HIL_PORT. If FC_HIL_PARAMS names a
- * parameter file (fc_sil_create's), it must match what the firmware has
- * built in. */
+ * parameter file (fc_sil_create's), those parameters are uploaded first (M7);
+ * otherwise the board flies the last ones it got since power-up, or the
+ * built-in quad. */
 void *fc_hil_open_env(void);
 
 /* Stop the session (motors off) and close the port. */

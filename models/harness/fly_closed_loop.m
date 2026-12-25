@@ -81,7 +81,7 @@ end
 function [in, cleanup] = rustSetup(in, cfg, modelsDir, host, libName)
 % fsw_sil and fsw_hil (host 'sil' or 'hil'): write the flight software's
 % parameter sets where the Rust side reads them (FC_SIL_PARAMS: the core flies
-% them; FC_HIL_PARAMS: checked against what the firmware has built in) and
+% them; FC_HIL_PARAMS: uploaded to the board before the run, M7) and
 % point the model's custom code at the Rust library (cargo build --release -p
 % <host>, in fsw/) and the glue in <host>/.
 repoDir = fileparts(modelsDir);

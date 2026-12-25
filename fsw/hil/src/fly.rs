@@ -9,7 +9,7 @@
 //! and `environment_params`. Flight performance is judged in Simulink (WP6).
 
 use crate::session::{Inputs, Session};
-use crate::Result;
+use crate::{Error, Result};
 use fc_core::control_loop::{ControlLoop, CoreParams};
 use fc_msgs::{ActuatorCommand, FlightMode};
 use fc_params::{AllocParams, EstParams};
@@ -336,12 +336,21 @@ pub struct Loop {
 
 impl Loop {
     pub fn new() -> Self {
-        Self {
+        Self::with_params(CoreParams::hil_quad_x_7in()).expect("the quad has a mixer")
+    }
+
+    pub fn with_params(p: CoreParams) -> Result<Self> {
+        Ok(Self {
             plant: Plant::new(),
-            reference: ControlLoop::with_params(CoreParams::hil_quad_x_7in())
-                .expect("the quad has a mixer"),
+            reference: ControlLoop::with_params(p)
+                .map_err(|e| Error::Setup(format!("no mixer for these parameters: {e:?}")))?,
             modes: Vec::new(),
-        }
+        })
+    }
+
+    /// What the reference core flies, for the board to fly too.
+    pub fn params(&self) -> &CoreParams {
+        self.reference.params()
     }
 
     /// Inputs for the next step and the reference command for them.
@@ -369,10 +378,21 @@ impl Default for Loop {
 /// wall clock (1000 = real time); `None` runs in lockstep, as fast as the
 /// board answers.
 pub fn fly(s: &mut Session, seconds: f64, pace_hz: Option<f64>) -> Result<Flight> {
-    let mut l = Loop::new();
+    fly_with(s, CoreParams::hil_quad_x_7in(), seconds, pace_hz)
+}
+
+/// [`fly`] with other flight software parameters, uploaded first. The plant
+/// stays the quad.
+pub fn fly_with(
+    s: &mut Session,
+    p: CoreParams,
+    seconds: f64,
+    pace_hz: Option<f64>,
+) -> Result<Flight> {
+    let mut l = Loop::with_params(p)?;
     let mut f = Flight::default();
     let mut pacer = Pacer::new(pace_hz);
-    s.start()?;
+    s.start_with(l.params())?;
     let start = std::time::Instant::now();
     for k in 0..(seconds / DT).round() as u64 {
         let (inputs, want) = l.sense();

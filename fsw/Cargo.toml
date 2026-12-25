@@ -6,6 +6,7 @@ members = [
     "crates/fc-core",
     "crates/fc-drivers",
     "crates/fc-params",
+    "crates/fc-param-client",
     "crates/fc-platform",
     "crates/fc-frame",
     "sil",
@@ -23,6 +24,7 @@ default-members = [
     "crates/fc-core",
     "crates/fc-drivers",
     "crates/fc-params",
+    "crates/fc-param-client",
     "crates/fc-platform",
     "crates/fc-frame",
     "sil",
@@ -40,6 +42,7 @@ fc-msgs = { path = "crates/fc-msgs" }
 fc-hal = { path = "crates/fc-hal" }
 fc-core = { path = "crates/fc-core" }
 fc-drivers = { path = "crates/fc-drivers" }
+fc-param-client = { path = "crates/fc-param-client" }
 fc-params = { path = "crates/fc-params" }
 fc-platform = { path = "crates/fc-platform" }
 fc-frame = { path = "crates/fc-frame" }

@@ -787,6 +787,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-param-client"
+version = "0.1.0"
+dependencies = [
+ "fc-frame",
+ "fc-msgs",
+]
+
+[[package]]
 name = "fc-params"
 version = "0.1.0"
 dependencies = [
@@ -907,6 +915,7 @@ dependencies = [
  "fc-core",
  "fc-frame",
  "fc-msgs",
+ "fc-param-client",
  "fc-params",
  "fc-vectors",
  "serialport",

@@ -8,12 +8,17 @@
 use crate::port::Port;
 use fc_core::bench::{BenchArming, BenchConfig, LinkCommand};
 use fc_core::control_loop::{ControlLoop, CoreParams};
+use fc_core::param_server::{ack, ParamServer, ServerConfig, Todo};
 use fc_core::telemetry::Telemetry;
 use fc_frame::{Deframer, Frame, MAX_WIRE_LEN, UPLINK_WIRE_LEN};
 use fc_msgs::{
     ActuatorCommand, BaroSample, BatteryStatus, GpsFix, HilControl, HilStatus, ImuSample,
-    LinkStatus, MagSample, Message, PropsOffAck, RcInput,
+    LinkStatus, MagSample, Message, ParamCommand, ParamRequest, ParamResult, ParamWrite,
+    PropsOffAck, RcInput,
 };
+use fc_params::store::Loaded;
+use fc_params::table::Limits;
+use fc_params::VehicleParams;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -25,6 +30,7 @@ const IDLE: Duration = Duration::from_millis(1);
 pub struct VirtualBoard {
     boot: Instant,
     deframer: Deframer<{ UPLINK_WIRE_LEN - 1 }>,
+    params: ParamServer,
     core: ControlLoop,
     gate: BenchArming,
     telemetry: Telemetry,
@@ -39,10 +45,24 @@ pub struct VirtualBoard {
 impl VirtualBoard {
     pub fn new() -> Self {
         let now = Instant::now();
-        let (core, gate) = boot_state();
+        let p = VehicleParams {
+            core: CoreParams::hil_quad_x_7in(),
+            ..Default::default()
+        };
+        // As the firmware's `params.rs` in a `hil` build.
+        let cfg = ServerConfig {
+            limits: Limits {
+                outputs: fc_params::alloc::MAX_MOTORS as u8,
+            },
+            storage: false,
+            no_reboot: true,
+        };
+        let params = ParamServer::new(cfg, p, p, Loaded::default());
+        let (core, gate) = boot_state(&p);
         Self {
             boot: now,
             deframer: Deframer::new(),
+            params,
             core,
             gate,
             telemetry: Telemetry::new(),
@@ -98,6 +118,12 @@ impl VirtualBoard {
                 .parse()
                 .ok()
                 .map(|m| self.other(|b| b.core.inputs.battery = m)),
+            ParamRequest::ID => f.parse().ok().map(|r| self.param_read(&r)),
+            ParamWrite::ID => f.parse().ok().map(|w| {
+                let a = self.params.write(&w);
+                self.send(&a);
+            }),
+            ParamCommand::ID => f.parse().ok().map(|c| self.param_command(&c)),
             _ => None,
         };
         if ok.is_none() {
@@ -105,10 +131,57 @@ impl VirtualBoard {
         }
     }
 
+    fn param_read(&mut self, r: &ParamRequest) {
+        let range = r.first..r.first.saturating_add(r.count);
+        match r.what {
+            ParamRequest::STATUS => self.param_status(),
+            ParamRequest::INFO => {
+                for i in range.map_while(|i| self.params.info(i)).collect::<Vec<_>>() {
+                    self.send(&i);
+                }
+            }
+            ParamRequest::VALUES => {
+                let all: Vec<_> = range
+                    .flat_map(|i| (0..=u8::MAX).map(move |e| (i, e)))
+                    .filter_map(|(i, e)| self.params.value(i, e))
+                    .collect();
+                for v in all {
+                    self.send(&v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn param_status(&mut self) {
+        let s = self.params.status(self.boot.elapsed().as_micros() as u64);
+        self.send(&s);
+    }
+
+    fn param_command(&mut self, c: &ParamCommand) {
+        let armed = self.gate.armed() || self.core.outputs().mode.armed;
+        let a = match self.params.command(c, armed) {
+            Err(refusal) => refusal,
+            Ok(todo) => {
+                if todo == Todo::Apply {
+                    self.params.applied();
+                    self.reset_core();
+                }
+                ack(c.op, ParamResult::Ok)
+            }
+        };
+        self.send(&a);
+        self.param_status();
+    }
+
+    fn reset_core(&mut self) {
+        (self.core, self.gate) = boot_state(&self.params.in_use());
+        self.telemetry = Telemetry::new();
+    }
+
     fn control(&mut self, start: bool) {
+        self.reset_core();
         if start {
-            (self.core, self.gate) = boot_state();
-            self.telemetry = Telemetry::new();
             self.status = HilStatus {
                 running: true,
                 ..Default::default()
@@ -206,11 +279,11 @@ impl Default for VirtualBoard {
     }
 }
 
-fn boot_state() -> (ControlLoop, BenchArming) {
-    let p = CoreParams::hil_quad_x_7in();
+fn boot_state(p: &VehicleParams) -> (ControlLoop, BenchArming) {
+    let p = p.core;
     let gate = BenchArming::new(BenchConfig::new(&p.ml.rc_map, p.alloc.num_motors));
     (
-        ControlLoop::with_params(p).expect("the quad has a mixer"),
+        ControlLoop::with_params(p).expect("checked before it was applied"),
         gate,
     )
 }

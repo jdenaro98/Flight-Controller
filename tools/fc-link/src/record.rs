@@ -6,7 +6,7 @@ use fc_frame::{Deframer, Error, Frame};
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
     FlightMode, GpsFix, HilStatus, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample, Message,
-    ModeLogicStatus, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
+    ModeLogicStatus, ParamAck, ParamInfo, ParamStatus, ParamValue, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -223,6 +223,8 @@ impl<S: Sink> Recorder<S> {
             AttCtrlStatus::ID => drop(self.record::<AttCtrlStatus>(f, pc_s)?),
             PosCtrlStatus::ID => drop(self.record::<PosCtrlStatus>(f, pc_s)?),
             AllocationStatus::ID => drop(self.record::<AllocationStatus>(f, pc_s)?),
+            // Answers to `fc-link param` or a configurator, not a recording.
+            ParamStatus::ID | ParamInfo::ID | ParamValue::ID | ParamAck::ID => {}
             _ => self.count(|s| s.unknown_ids += 1),
         }
         Ok(())

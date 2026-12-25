@@ -2,7 +2,8 @@
 
 use crate::port::{self, LINK_BAUD};
 use crate::session::{Inputs, Session};
-use crate::{params, Error, Result};
+use crate::{Error, Result};
+use fc_core::control_loop::CoreParams;
 use fc_msgs::FlightMode;
 use fc_sil::{
     baro_from, battery_from, gps_from, imu_from, mag_from, rc_from, BARO_LEN, BATTERY_LEN, CMD_LEN,
@@ -18,9 +19,12 @@ struct Handle {
     dead: bool,
 }
 
-fn open(port: &str) -> Result<Handle> {
+fn open(port: &str, params: Option<&CoreParams>) -> Result<Handle> {
     let mut session = Session::new(port::open(port, LINK_BAUD)?);
-    session.start()?;
+    match params {
+        Some(p) => session.start_with(p)?,
+        None => session.start()?,
+    }
     Ok(Handle {
         session,
         mode: FlightMode::default(),
@@ -49,7 +53,7 @@ pub unsafe extern "C" fn fc_hil_open(port: *const c_char) -> *mut c_void {
     } else {
         CStr::from_ptr(port).to_string_lossy().into_owned()
     };
-    into_ptr("fc_hil_open", open(&name))
+    into_ptr("fc_hil_open", open(&name, None))
 }
 
 /// See `fc_hil.h`.
@@ -59,18 +63,17 @@ pub extern "C" fn fc_hil_open_env() -> *mut c_void {
 }
 
 fn open_env() -> Result<Handle> {
-    if let Ok(json) = std::env::var("FC_HIL_PARAMS") {
-        let d = std::panic::catch_unwind(|| params::differences(Path::new(&json)))
-            .map_err(|_| Error::Setup(format!("could not load {json}")))?;
-        if !d.is_empty() {
-            return Err(Error::Setup(format!(
-                "the simulation's flight software parameters aren't the ones built into the \
-                 hil firmware (parameter upload comes in M7):\n  {}",
-                d.join("\n  ")
-            )));
-        }
-    }
-    open(&std::env::var("FC_HIL_PORT").unwrap_or_default())
+    let params = match std::env::var("FC_HIL_PARAMS") {
+        Ok(json) => Some(
+            std::panic::catch_unwind(|| fc_sil::load_params(Path::new(&json)))
+                .map_err(|_| Error::Setup(format!("could not load {json}")))?,
+        ),
+        Err(_) => None,
+    };
+    open(
+        &std::env::var("FC_HIL_PORT").unwrap_or_default(),
+        params.as_ref(),
+    )
 }
 
 /// See `fc_hil.h`.

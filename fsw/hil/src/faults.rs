@@ -45,7 +45,7 @@ pub fn run_all(port: &str, baud: u32) -> Result<Vec<Outcome>> {
 /// Fly until the fault, armed and with the motors running.
 fn hover(s: &mut Session) -> Result<Loop> {
     let mut l = Loop::new();
-    s.start()?;
+    s.start_with(l.params())?;
     let mut last = ActuatorCommand::default();
     for _ in 0..(FAULT_AT_S * 1e6) as u64 / STEP_US {
         last = step(s, &mut l)?;
