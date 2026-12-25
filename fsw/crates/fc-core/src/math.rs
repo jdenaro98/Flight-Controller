@@ -12,8 +12,26 @@ pub type Quat = [f32; 4];
 /// 3×3 matrix, row-major (`m[row][col]`).
 pub type M3 = [[f32; 3]; 3];
 
+/// The FPU's square root on the boards: `libm` computes it in software on Arm.
+/// Both are correctly rounded, so the results are the same.
 #[inline]
 pub fn sqrt(x: f32) -> f32 {
+    #[cfg(all(target_arch = "arm", target_os = "none", target_abi = "eabihf"))]
+    {
+        let y: f32;
+        // SAFETY: every bare-metal `eabihf` target has a single-precision
+        // FPU, and the instruction only touches the two named registers.
+        unsafe {
+            core::arch::asm!(
+                "vsqrt.f32 {y}, {x}",
+                x = in(sreg) x,
+                y = lateout(sreg) y,
+                options(pure, nomem, nostack, preserves_flags)
+            );
+        }
+        y
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none", target_abi = "eabihf")))]
     libm::sqrtf(x)
 }
 #[inline]
