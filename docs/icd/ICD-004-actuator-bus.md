@@ -9,7 +9,7 @@ Message ID 0x30 (`fc_msgs::ActuatorCommand`, `ICD_004_MAJOR` 0). Published by th
 
 | Field | Type | Unit | Notes |
 |-------|------|------|-------|
-| `t_us` | u64 | µs | Time the command was computed |
+| `t_us` | u64 | µs | `t_us` of the `ImuSample` the step ran on (since FW-3 WP6; the step's own timing is in `LoopStatus`). In HIL (M6) that is sim time, and it is how the PC pairs each command with the step it answers (ICD-007 "HIL") |
 | `motor` | [f32;8] | normalized | 0..1 per motor, index = ICD-005 motor index. Unused slots = 0. 8 slots covers quad, hex, octo |
 | `num_motors` | u8 | | From vehicle config |
 | `armed` | bool | | Driver must output the protocol's disarmed value (DShot 0 / PWM min) when false, regardless of `motor` |

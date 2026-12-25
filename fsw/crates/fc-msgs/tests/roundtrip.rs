@@ -3,7 +3,7 @@
 
 use fc_msgs::{
     id, ActuatorCommand, ActuatorFeedback, BaroSample, BatteryStatus, BenchEvent, BenchState,
-    BenchStatus, FixType, GpsFix, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
+    BenchStatus, FixType, GpsFix, HilControl, HilStatus, ImuSample, LinkHeartbeat, LinkStatus, LoopStatus, MagSample,
     HomePosition, MaxSize, Message, MotorTest, MotorTestStop, PropsOffAck, RcInput, VehicleState,
 };
 
@@ -190,6 +190,41 @@ fn uplink_roundtrip() {
     assert_eq!(roundtrip(&MotorTestStop {}), 0, "no payload");
     roundtrip(&PropsOffAck::new());
     roundtrip(&LinkHeartbeat { pc_ms: u32::MAX });
+    roundtrip(&HilControl::start());
+    roundtrip(&HilControl::stop());
+}
+
+#[test]
+fn hil_status_roundtrip() {
+    roundtrip(&HilStatus {
+        t_us: u64::MAX,
+        running: true,
+        sim_t_us: 72_000_000,
+        imu_frames: u32::MAX,
+        other_frames: 9,
+        bad_frames: 1,
+        dropped: 2,
+        timeouts: 3,
+        in_to_cmd_mean_us: 40.5,
+        in_to_cmd_max_us: 95.0,
+    });
+}
+
+#[test]
+fn hil_control_needs_the_magic_and_a_known_command() {
+    assert!(HilControl::start().is_valid());
+    assert!(HilControl::stop().is_valid());
+    assert!(!HilControl::default().is_valid());
+    assert!(!HilControl {
+        command: HilControl::START,
+        magic: 1
+    }
+    .is_valid());
+    assert!(!HilControl {
+        command: 3,
+        magic: HilControl::MAGIC
+    }
+    .is_valid());
 }
 
 #[test]
@@ -334,13 +369,17 @@ fn ids_unique_and_in_their_ranges() {
     assert_ne!(ActuatorCommand::ID, ActuatorFeedback::ID);
     assert!(id::SYSTEM.contains(&LoopStatus::ID));
     assert!(id::SYSTEM.contains(&BenchStatus::ID));
+    assert!(id::SYSTEM.contains(&HilStatus::ID));
     assert_ne!(LoopStatus::ID, BenchStatus::ID);
+    assert_ne!(HilStatus::ID, BenchStatus::ID);
+    assert_ne!(HilStatus::ID, LoopStatus::ID);
     let link = [
         LinkStatus::ID,
         MotorTest::ID,
         MotorTestStop::ID,
         PropsOffAck::ID,
         LinkHeartbeat::ID,
+        HilControl::ID,
     ];
     for (i, a) in link.iter().enumerate() {
         assert!(id::LINK.contains(a));

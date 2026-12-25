@@ -6,7 +6,7 @@
 %   in (ICD-006 wiring rule). The fsw_* models are referenced.
 %
 %   Top level of the simulation: the FSW/Simulation boundary is the top
-%   level of this diagram, and is the line that later becomes the HIL link.
+%   level of this diagram, and is the line that the HIL link carries.
 %
 %     rc_and_battery -> rc, battery ----------------+
 %     plant -> plant_truth, env -> sensors -> ICD-001 -> fsw -> ICD-004 -> plant
@@ -17,8 +17,8 @@
 %                fsw_estimator (M3).
 %     fsw_host   the block `fsw`: 1 fsw_mil (the Simulink models), 2 fsw_sil
 %                (the Rust flight core, fsw/sil, through custom code that
-%                fly_closed_loop.m sets up), 3 fsw_hil (empty for now: same
-%                ports, motors off; M6 puts the link to the board behind it).
+%                fly_closed_loop.m sets up), 3 fsw_hil (the same core on the
+%                board, over the link: fsw/hil, wired like fsw_sil).
 %
 %   fsw_mil is the wiring of fsw/build_mode_logic_harness.m: rate transitions
 %   to 1 kHz, fsw_estimator, fsw_mode_logic (500 Hz), fsw_pos_ctrl (50 Hz),
@@ -137,6 +137,7 @@ Simulink.BlockDiagram.arrangeSystem([mdl '/rc_and_battery']);
 Simulink.BlockDiagram.arrangeSystem([mdl '/plant']);
 Simulink.BlockDiagram.arrangeSystem([mdl '/fsw/fsw_mil']);
 Simulink.BlockDiagram.arrangeSystem([mdl '/fsw/fsw_sil']);
+Simulink.BlockDiagram.arrangeSystem([mdl '/fsw/fsw_hil']);
 set_param(mdl, 'SimulationCommand', 'update');
 save_system(mdl, mdlFile);
 fprintf('Saved %s\n', mdlFile);
@@ -232,9 +233,10 @@ for k = 1:numel(ports)
 end
 add_block('simulink/Sinks/Out1', [b '/actuator_cmd'], 'Position', [500 90 530 104]);
 buildFswMil(b, ports);
-buildFswSil(b, ports);
-buildFswStub(b, 'fsw_hil', ports, 'fsw_host == 3', ...
-    'HIL: the link to the H723 goes here (M6). Motors off until then.');
+buildFswRust(b, ports, 'sil', 'fsw_host == 2', [250 200 400 300], ...
+    'no Rust core (FC_SIL_PARAMS unset or its file failed to load: see stderr)');
+buildFswRust(b, ports, 'hil', 'fsw_host == 3', [250 320 400 420], ...
+    'no answer from the board (FC_HIL_PORT, hil firmware, parameters: see stderr)');
 end
 
 function s = variantChoice(b, name, ports, cond, pos)
@@ -247,29 +249,19 @@ end
 add_block('simulink/Sinks/Out1', [s '/actuator_cmd'], 'OutDataTypeStr', 'Bus: ActuatorCommand');
 end
 
-function buildFswStub(b, name, ports, cond, text)
-s = variantChoice(b, name, ports, cond, [250 200 + 120*strcmp(name, 'fsw_hil') 400 300 + 120*strcmp(name, 'fsw_hil')]);
-for k = 1:numel(ports)
-    add_block('simulink/Sinks/Terminator', sprintf('%s/term%d', s, k), ...
-        'Position', [120 30 + 40*k 140 44 + 40*k]);
-    add_line(s, [ports{k} '/1'], sprintf('term%d/1', k));
-end
-add_block('simulink/Sources/Constant', [s '/motors_off'], 'Position', [200 80 260 110], ...
-    'Value', '0', 'OutDataTypeStr', 'Bus: ActuatorCommand', 'SampleTime', '1e-3');
-add_line(s, 'motors_off/1', 'actuator_cmd/1');
-note = Simulink.Annotation(s, text);
-note.Position = [200 150 600 190];
-end
-
-function buildFswSil(b, ports)
-% The Rust flight core (fsw/sil, libfc_sil.a) in lockstep with the plant:
-% one fc_sil_step per 1 ms. Inputs reach it at 1 kHz as in fsw_mil; the
-% core's mode logic samples RC and battery on its own 500 Hz steps, as
-% fsw_mil's rt_rc_500/rt_batt_500 do (those are kept here for the log only:
-% a second rate transition back to 1 kHz would delay the RC by a step). The custom code (header,
-% glue source, library, start/terminate calls) is set by fly_closed_loop.m
-% only when fsw_host == 2, so MIL runs never need the Rust library.
-s = variantChoice(b, 'fsw_sil', ports, 'fsw_host == 2', [250 200 400 300]);
+function buildFswRust(b, ports, host, cond, pos, failure)
+% The Rust flight core in lockstep with the plant, one step per 1 ms: on the
+% PC (host 'sil': fsw/sil, libfc_sil.a) or on the board over the link (host
+% 'hil': fsw/hil, libfc_hil). Same ports, same arrays, same blocks; only the
+% C function differs. Inputs reach it at 1 kHz as in fsw_mil; the core's mode
+% logic samples RC and battery on its own 500 Hz steps, as fsw_mil's
+% rt_rc_500/rt_batt_500 do (those are kept here for the log only: a second
+% rate transition back to 1 kHz would delay the RC by a step). The custom
+% code (header, glue source, library, start/terminate calls) is set by
+% fly_closed_loop.m only for the chosen host, so MIL runs never need a Rust
+% library.
+f = ['fc_' host];
+s = variantChoice(b, ['fsw_' host], ports, cond, pos);
 for nm = {'rt_imu', 'rt_mag', 'rt_baro', 'rt_gps', 'rt_rc_1k', 'rt_batt_1k'}
     rateTransition(s, nm{1}, '1e-3');
 end
@@ -279,10 +271,10 @@ end
 for nm = {'term_vtruth', 'term_rc_500', 'term_batt_500'}
     add_block('simulink/Sinks/Terminator', [s '/' nm{1}]);
 end
-fcn(s, 'fc_sil', {
-    'function [cmd, fm] = fc_sil(imu, mag, baro, gps, rc, battery)'
-    '% One step of the Rust flight core (fsw/sil) through models/harness/sil/'
-    '% fc_sil_sim.c. Arrays in the CSV vector column order (fc_sil.h).'
+fcn(s, f, {
+    ['function [cmd, fm] = ' f '(imu, mag, baro, gps, rc, battery)']
+    ['% One step of the Rust flight core (fsw/' host ') through models/harness/' host '/']
+    ['% ' f '_sim.c. Arrays in the CSV vector column order (fc_sil.h).']
     'a_imu = [double(imu.t_us); double(imu.gyro_b(:)); double(imu.accel_b(:))'
     '         double(imu.gyro_raw_b(:)); double(imu.temp_c); double(imu.clip_count)'
     '         double(imu.valid); double(imu.instance)];'
@@ -296,10 +288,10 @@ fcn(s, 'fc_sil', {
     'a_cmd = zeros(11, 1);'
     'a_mode = zeros(5, 1);'
     'ret = int32(0);'
-    'ret = coder.ceval(''fc_sil_sim_step'', coder.rref(a_imu), coder.rref(a_mag), coder.rref(a_baro), ...'
+    ['ret = coder.ceval(''' f '_sim_step'', coder.rref(a_imu), coder.rref(a_mag), coder.rref(a_baro), ...']
     '    coder.rref(a_gps), coder.rref(a_rc), coder.rref(a_batt), coder.wref(a_cmd), coder.wref(a_mode));'
     'if ret ~= 0'
-    '    error(''fc_sil: no Rust core (FC_SIL_PARAMS unset or its file failed to load: see stderr)'');'
+    ['    error(''' f ': ' failure ''');']
     'end'
     'cmd.t_us = uint64(a_cmd(1));'
     'cmd.motor = single(a_cmd(2:9));'
@@ -325,16 +317,16 @@ wire(s, {'imu/1', 'rt_imu/1', 'imu_raw'
          'rt_rc_500/1', 'term_rc_500/1', 'rc_500'
          'rt_batt_500/1', 'term_batt_500/1', 'battery_500'
          'vehicle_state_truth/1', 'term_vtruth/1', 'vehicle_state_truth'
-         'rt_imu/1', 'fc_sil/1', 'imu_1k'
-         'rt_mag/1', 'fc_sil/2', 'mag_1k'
-         'rt_baro/1', 'fc_sil/3', 'baro_1k'
-         'rt_gps/1', 'fc_sil/4', 'gps_1k'
-         'rt_rc_1k/1', 'fc_sil/5', 'rc_1k'
-         'rt_batt_1k/1', 'fc_sil/6', 'battery_1k'
-         'fc_sil/1', 'actuator_cmd/1', 'actuator_cmd'
-         'fc_sil/2', 'term_fm/1', 'flight_mode'});
+         'rt_imu/1', [f '/1'], 'imu_1k'
+         'rt_mag/1', [f '/2'], 'mag_1k'
+         'rt_baro/1', [f '/3'], 'baro_1k'
+         'rt_gps/1', [f '/4'], 'gps_1k'
+         'rt_rc_1k/1', [f '/5'], 'rc_1k'
+         'rt_batt_1k/1', [f '/6'], 'battery_1k'
+         [f '/1'], 'actuator_cmd/1', 'actuator_cmd'
+         [f '/2'], 'term_fm/1', 'flight_mode'});
 % Logged under the fsw_mil names, so fly_closed_loop reads both the same way.
-logged = {'fc_sil/2', 'flight_mode'; 'rt_imu/1', 'imu_1k'; 'rt_mag/1', 'mag_1k'
+logged = {[f '/2'], 'flight_mode'; 'rt_imu/1', 'imu_1k'; 'rt_mag/1', 'mag_1k'
           'rt_baro/1', 'baro_1k'; 'rt_gps/1', 'gps_1k'; 'rt_rc_500/1', 'rc_500'
           'rt_batt_500/1', 'battery_500'};
 logSignals(s, logged);

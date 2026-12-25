@@ -24,8 +24,7 @@
 //! passes `est.dt`.
 
 use crate::math::{
-    self, add, cross, div, lla_to_ned, mul_mtv, mul_mv, neg, norm, quat_to_dcm, scale, sub, Quat,
-    V3,
+    self, add, cross, div, mul_mtv, mul_mv, neg, norm, quat_to_dcm, scale, sub, NedFrame, Quat, V3,
 };
 use fc_msgs::{BaroSample, GpsFix, HomePosition, ImuSample, MagSample, TimeUs, VehicleState};
 use fc_params::EstParams;
@@ -120,6 +119,8 @@ pub struct Estimator {
     pub home_lat: f64,
     pub home_lon: f64,
     pub home_alt: f32,
+    /// Local frame at home, set with the first fix after it: home never moves.
+    pub home_frame: Option<NedFrame>,
 
     // Uncertainty and landed detector
     pub pos_std: V3,
@@ -172,6 +173,7 @@ impl Estimator {
             home_lat: 0.0,
             home_lon: 0.0,
             home_alt: 0.0,
+            home_frame: None,
             pos_std: [p.pos_std_max; 3],
             og_timer: 0.0,
         }
@@ -270,14 +272,10 @@ impl Estimator {
         let mut gps_v = [0.0f32; 2];
         let mut delay_s = 0.0f32;
         if new_gps && x.home_ok {
-            let pn = lla_to_ned(
-                gps.lat_rad,
-                gps.lon_rad,
-                gps.alt_m as f64,
-                x.home_lat,
-                x.home_lon,
-                x.home_alt as f64,
-            );
+            let home = x.home_frame.get_or_insert_with(|| {
+                NedFrame::new(x.home_lat, x.home_lon, x.home_alt as f64)
+            });
+            let pn = home.ned(gps.lat_rad, gps.lon_rad, gps.alt_m as f64);
             gps_p = [pn[0] as f32, pn[1] as f32];
             gps_v = [gps.vel_n[0], gps.vel_n[1]];
             delay_s = ((imu.t_us - gps.t_us.min(imu.t_us)) as f64 * 1e-6) as f32;
@@ -500,7 +498,6 @@ impl Estimator {
         dt: f32,
     ) {
         let x = self;
-        let n = HOR_BUF as i64;
         if x.hor_ok {
             for i in 0..2 {
                 x.p_ne[i] = x.p_ne[i] + x.v_ne[i] * dt + 0.5 * a_ne[i] * (dt * dt);
@@ -516,21 +513,23 @@ impl Estimator {
             } else {
                 // Slot buf_k holds the state one step ago, so the state j
                 // steps ago is in slot buf_k − j + 1.
-                let mut steps: i64 = 0;
+                let mut steps: i32 = 0;
                 if p.gps_delay_comp && delay_s <= p.gps_max_delay_s {
-                    steps = (round_half_away((delay_s / dt) as f64) as i64).min(n - 1);
+                    steps = (round_half_away((delay_s / dt) as f64) as i32).min(HOR_BUF as i32 - 1);
                 }
                 let mut past = [x.p_ne[0], x.p_ne[1], x.v_ne[0], x.v_ne[1]];
                 if steps > 0 {
-                    past = *ring(&x.buf, x.buf_k as i64 - steps + 1);
+                    past = *ring(&x.buf, x.buf_k as i64 - i64::from(steps) + 1);
                 }
                 let kp = x.gps_dt / p.hor_tau_p;
                 let kv = x.gps_dt / p.hor_tau_v;
                 let dp = [kp * (gps_p[0] - past[0]), kp * (gps_p[1] - past[1])];
                 let dv = [kv * (gps_v[0] - past[2]), kv * (gps_v[1] - past[3])];
+                // `steps` is an i32 because the FPU converts it to f32 itself;
+                // from an i64 that is a slow library call per slot.
                 for j in 1..=steps {
                     let age = (steps - j) as f32 * dt;
-                    let b = ring_mut(&mut x.buf, x.buf_k as i64 - j + 1);
+                    let b = ring_mut(&mut x.buf, x.buf_k as i64 - i64::from(j) + 1);
                     b[0] += dp[0] + dv[0] * age;
                     b[1] += dp[1] + dv[1] * age;
                     b[2] += dv[0];

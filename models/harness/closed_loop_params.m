@@ -15,7 +15,7 @@ function cfg = closed_loop_params(vehicle, varargin)
 %                         logic and the controllers (M2), false fsw_estimator
 %                         (M3). Selects the variant at the ICD-002 boundary.
 %     'fsw_host'   1      Variant at the FSW boundary: 1 MIL (the Simulink
-%                         models), 2 SIL, 3 HIL (not built yet: motors off).
+%                         models), 2 SIL, 3 HIL (see fly_closed_loop.m; quad only).
 %     'ideal'      false  true turns the sensor errors off, keeping the IMU
 %                         filter delay (ICD-001).
 %     'wind_n'     [0;0;0] m/s, mean wind, NED

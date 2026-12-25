@@ -74,6 +74,12 @@ with `serde_json` 1.0.154 (MIT OR Apache-2.0).
 `fc-hal`, `fc-params` and `sil` have no external dependencies yet. `fc-core`
 has only `libm` and must stay free of embassy.
 
+`fsw/hil` (`fc-hil` and `libfc_hil`, host only, M6) adds `serialport` 4.10.1
+(MPL-2.0, used unmodified, see below) and `clap` 4.6.7 (MIT OR Apache-2.0) to
+the workspace. It is a shared library for Simulink, not a static one like
+`sil`: on macOS `serialport` needs the IOKit and CoreFoundation frameworks,
+which the shared library brings along. Neither crate reaches the firmware.
+
 ## PC tool dependencies
 
 `tools/fc-link` is its own Cargo workspace (host target, its own

@@ -4,6 +4,11 @@
  * Same layout idea as the H723 board:
  * - Stack in DTCM: never cached, and an overflow faults off the bottom of it
  *   instead of silently overwriting .bss.
+ * - Code runs through the flash's ITCM interface (0x0020_0000 is the same
+ *   flash as 0x0800_0000), where the ART accelerator and prefetch work
+ *   (src/memory.rs). Through the normal interface the 16 KB I-cache can't
+ *   hold a control step, and the worst step took 124 us instead of 94.
+ *   Constants stay on the normal interface: DMA can't read the ITCM one.
  * - DMA buffers in `.dma_buffers`, here SRAM2 (16 KB), which the MPU makes
  *   non-cacheable (src/memory.rs), so DMA and the D-cache never disagree.
  *   Unlike the H7, the F7's DMA can reach every RAM, DTCM included; SRAM2 is
@@ -13,7 +18,9 @@ MEMORY
 {
     /* 2 MB flash: 4 x 32 KB, 1 x 128 KB, 7 x 256 KB sectors. The last 256 KB
        sector is kept out of the linker's reach for parameter storage (M7). */
-    FLASH  : ORIGIN = 0x08000000, LENGTH = 1792K
+    FLASH  : ORIGIN = 0x08000000, LENGTH = 256K  /* vectors, constants, .data's image */
+    CODE   : ORIGIN = 0x00240000, LENGTH = 1536K /* .code, as the CPU fetches it */
+    CODE_LOAD : ORIGIN = 0x08040000, LENGTH = 1536K /* the same flash, as it is programmed */
     PARAMS : ORIGIN = 0x081C0000, LENGTH = 256K
 
     ITCM   : ORIGIN = 0x00000000, LENGTH = 16K
@@ -29,6 +36,21 @@ _stack_end = ORIGIN(DTCM);
 /* Start and size of the reserved parameter sector, for fc-params later. */
 _params_start = ORIGIN(PARAMS);
 _params_size = LENGTH(PARAMS);
+
+SECTIONS
+{
+    /* All code but the reset handler. CODE and CODE_LOAD start at the same
+       flash address, so running and programmed addresses stay in step. */
+    .code : ALIGN(8)
+    {
+        *(.text .text.*);
+        . = ALIGN(8);
+    } > CODE AT> CODE_LOAD
+}
+INSERT BEFORE .text;
+
+ASSERT(ADDR(.code) - 0x00200000 == LOADADDR(.code) - 0x08000000,
+    "memory.x: .code must run where it is programmed");
 
 SECTIONS
 {

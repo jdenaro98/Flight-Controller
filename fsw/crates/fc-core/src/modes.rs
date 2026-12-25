@@ -857,8 +857,17 @@ fn wrap_pi_mod(a: f32) -> f32 {
     m - PI
 }
 
+/// `libm::hypotf`, but with the FPU's square root for ordinary values. Same
+/// result: `libm` also squares in f64, and only scales very large or small
+/// inputs first.
 fn hypot(x: f32, y: f32) -> f32 {
-    libm::hypotf(x, y)
+    let (xd, yd) = (f64::from(x), f64::from(y));
+    let sum = (xd * xd + yd * yd) as f32;
+    if sum > 1e-30 && sum < 1e30 {
+        math::sqrt(sum)
+    } else {
+        libm::hypotf(x, y)
+    }
 }
 
 /// Bool as 0/1 (MATLAB `cast(b, 'like', dt)`).

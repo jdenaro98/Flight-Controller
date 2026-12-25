@@ -1,0 +1,30 @@
+[package]
+name = "hil"
+description = "Hardware-in-the-loop, PC side: flies the board's hil firmware over the engineering link (ICD-007 HIL)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "fc_hil"
+# cdylib: loaded by harness_closed_loop's HIL block. Not a staticlib like
+# fc_sil: `serialport` needs macOS frameworks (IOKit, CoreFoundation), which a
+# cdylib already has linked in. rlib: for the CLI and the tests.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "fc-hil"
+path = "src/main.rs"
+
+[dependencies]
+fc-core.workspace = true
+fc-frame.workspace = true
+fc-msgs.workspace = true
+fc-params.workspace = true
+fc-vectors.workspace = true
+# The array layouts of the C interface (same as SIL's).
+sil = { path = "../sil" }
+clap = { version = "4.5", features = ["derive"] }
+# No libudev, as in tools/fc-link: on Linux name the port with --port.
+serialport = { version = "4.7", default-features = false }

@@ -12,6 +12,11 @@
 //! Runs in thread mode. A thread-mode stall can't leave a motor test running:
 //! no commands reach the gate, so its link timeout disarms it, and a longer
 //! stall trips the watchdog anyway (`control.rs`).
+//!
+//! HIL builds (M6, `hil` feature): the sim's ICD-001 frames and `HilControl`
+//! arrive here too. [`hil_frame`] publishes the sensor frames on the topic
+//! bus while a session runs (`hil.rs`), which is how the control task gets
+//! its samples; the ring is larger for the 1 kHz `ImuSample` stream.
 
 use crate::memory;
 use defmt::info;
@@ -29,7 +34,17 @@ use fc_msgs::{LinkHeartbeat, Message, MotorTest, MotorTestStop, PropsOffAck, Tim
 pub static COMMANDS: Channel<CriticalSectionRawMutex, (LinkCommand, TimeUs), 8> = Channel::new();
 
 /// DMA ring: uplink frames are tiny and rare (heartbeats at 10 Hz).
+#[cfg(not(feature = "hil"))]
 const RX_RING: usize = 128;
+/// HIL: a whole step (≤ ~250 B at the worst) several times over, so a
+/// thread-mode delay of a few ms loses nothing.
+#[cfg(feature = "hil")]
+const RX_RING: usize = 2048;
+/// Bytes taken from the ring per read.
+#[cfg(not(feature = "hil"))]
+const READ_CHUNK: usize = 64;
+#[cfg(feature = "hil")]
+const READ_CHUNK: usize = 256;
 /// Longest a read waits, so the stats line comes out on time.
 const POLL: Duration = Duration::from_millis(100);
 const LOG_EVERY: Duration = Duration::from_secs(5);
@@ -40,7 +55,7 @@ pub async fn uplink_task(rx: UartRx<'static, Async>) {
     let mut rx = rx.into_ring_buffered(ring);
     let mut deframer: Deframer<{ UPLINK_WIRE_LEN - 1 }> = Deframer::new();
     let mut stats = Stats::default();
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; READ_CHUNK];
     let mut next_log = Instant::now() + LOG_EVERY;
     info!(
         "uplink: USART3 RX (ST-LINK VCP), frames up to {} bytes",
@@ -60,17 +75,36 @@ pub async fn uplink_task(rx: UartRx<'static, Async>) {
         for &b in &buf[..n] {
             match deframer.push(b) {
                 None => {}
-                Some(Ok(f)) => match command(&f) {
-                    Some(cmd) => {
-                        stats.frames += 1;
-                        log_command(&cmd);
-                        if COMMANDS.try_send((cmd, t_us)).is_err() {
-                            stats.dropped += 1;
+                Some(Ok(f)) => {
+                    #[cfg(feature = "hil")]
+                    if let Some(ok) = hil_frame(&f) {
+                        if ok {
+                            stats.frames += 1;
+                        } else {
+                            stats.bad_payloads += 1;
+                        }
+                        continue;
+                    }
+                    match command(&f) {
+                        Some(cmd) => {
+                            stats.frames += 1;
+                            log_command(&cmd);
+                            if COMMANDS.try_send((cmd, t_us)).is_err() {
+                                stats.dropped += 1;
+                            }
+                        }
+                        None => {
+                            stats.bad_payloads += 1;
+                            #[cfg(feature = "hil")]
+                            crate::hil::bad_frame();
                         }
                     }
-                    None => stats.bad_payloads += 1,
-                },
-                Some(Err(_)) => stats.bad_frames += 1,
+                }
+                Some(Err(_)) => {
+                    stats.bad_frames += 1;
+                    #[cfg(feature = "hil")]
+                    crate::hil::bad_frame();
+                }
             }
         }
 
@@ -90,6 +124,74 @@ pub async fn uplink_task(rx: UartRx<'static, Async>) {
             stats = Stats::default();
         }
     }
+}
+
+/// HIL (M6): handle the sim's frames. `None` if `f` isn't one (it may still
+/// be a bench command), `Some(true)` if it was taken (published, or dropped
+/// because no session runs), `Some(false)` if it didn't decode.
+#[cfg(feature = "hil")]
+fn hil_frame(f: &Frame<'_>) -> Option<bool> {
+    use crate::hil::{self, Control};
+    use crate::BUS;
+    use fc_msgs::{BaroSample, BatteryStatus, GpsFix, HilControl, ImuSample, MagSample, RcInput};
+
+    /// Publish a sensor frame while a session runs.
+    fn sensor<M: Message>(f: &Frame<'_>, publish: impl FnOnce(M)) -> bool {
+        let Ok(m) = f.parse::<M>() else {
+            hil::bad_frame();
+            return false;
+        };
+        if hil::running() {
+            publish(m);
+        } else {
+            hil::dropped();
+        }
+        true
+    }
+
+    Some(match f.id {
+        ImuSample::ID => sensor(f, |m: ImuSample| {
+            hil::imu_in(m.t_us);
+            BUS.imu.publish(m);
+        }),
+        MagSample::ID => sensor(f, |m: MagSample| {
+            hil::other_in();
+            BUS.mag.publish(m);
+        }),
+        BaroSample::ID => sensor(f, |m: BaroSample| {
+            hil::other_in();
+            BUS.baro.publish(m);
+        }),
+        GpsFix::ID => sensor(f, |m: GpsFix| {
+            hil::other_in();
+            BUS.gps.publish(m);
+        }),
+        RcInput::ID => sensor(f, |m: RcInput| {
+            hil::other_in();
+            BUS.rc.publish(m);
+        }),
+        BatteryStatus::ID => sensor(f, |m: BatteryStatus| {
+            hil::other_in();
+            BUS.battery.publish(m);
+        }),
+        HilControl::ID => match f.parse::<HilControl>() {
+            Ok(c) if c.is_valid() => {
+                let c = if c.command == HilControl::START {
+                    Control::Start
+                } else {
+                    Control::Stop
+                };
+                info!("uplink: HIL {}", c);
+                hil::control(c);
+                true
+            }
+            _ => {
+                hil::bad_frame();
+                false
+            }
+        },
+        _ => return None,
+    })
 }
 
 /// A checked frame as a gate command; `None` if it isn't a known uplink

@@ -109,11 +109,15 @@ pub mod prio {
 }
 
 /// How the IMU chip sits on the board (ICD-005 `board.imu_rot`, `R_Brd_S`).
-/// Bench mounting: breakout flat, chip face up, the module's X arrow pointing
-/// forward. The chip's z then points up and its y left, which is FRD rotated
-/// 180° about x. Confirm with the sign checks (FW-1 "Done when" item 3) and
+/// Enclosure mounting (2026-12-24): breakout flat, chip face up, the module's
+/// X arrow pointing **backward** (to the enclosure's rear). The chip's x then
+/// points back, y right and z up: FRD rotated 180° about x (chip face up),
+/// then 180° about z (arrow backward). `Roll180Yaw180` (the same matrix as a
+/// 180° pitch). The 2026-12-05 bench had the arrow forward (`Roll180`); the
+/// enclosure tilt check read roll and pitch reversed with yaw right, which is
+/// this 180° yaw. Confirm with the sign checks (`bench-flight-core.md` §3) and
 /// change this, not the driver, if the breakout is mounted differently.
-pub const IMU_ROT: fc_hal::Rotation = fc_hal::Rotation::Roll180;
+pub const IMU_ROT: fc_hal::Rotation = fc_hal::Rotation::Roll180Yaw180;
 /// How the board sits in the airframe (ICD-005 `board.rot_b_brd`, `R_B_Brd`).
 /// Moves to fc-params in M7.
 pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
@@ -127,9 +131,13 @@ pub const ROT_B_BRD: fc_hal::Rotation = fc_hal::Rotation::None;
 /// offset (~0.36 G in the chip's x-y plane) taken out using the north, east and
 /// south headings, the horizontal field points along the chip's −x when the
 /// arrow points north and turns the right way (no mirror) for east. The chip's
-/// z already points down. So the chip's x and y point backward and left:
-/// yaw 180°.
-pub const MAG_ROT: fc_hal::Rotation = fc_hal::Rotation::Yaw180;
+/// z already points down. So with the arrow to the nose the chip's x and y
+/// point backward and left: yaw 180°.
+///
+/// Enclosure mounting (2026-12-24): WS-M181 flat, antenna up, arrow pointing
+/// **backward** (to the enclosure's rear). That adds 180° of yaw, so the chip's
+/// x and y now point forward and right: no rotation.
+pub const MAG_ROT: fc_hal::Rotation = fc_hal::Rotation::None;
 
 /// The vector the IMU executor runs on. Any vector whose peripheral is unused works.
 pub const IMU_EXECUTOR_IRQ: interrupt::Interrupt = interrupt::CEC;

@@ -202,6 +202,32 @@ pub struct CoreParams {
     pub alloc: AllocParams,
 }
 
+impl CoreParams {
+    /// What `harness_closed_loop` flies as `quad_x_7in` with its standard
+    /// mission: the model defaults, plus the three values the harness changes
+    /// per vehicle and mission. `hil` board builds run these (M6), whatever
+    /// `radio.toml` says, because the PC's scripted sticks use the models'
+    /// channel order and switch slots. Until parameters can be uploaded (M7)
+    /// this is the one vehicle HIL flies; `fc-hil` compares it with the
+    /// harness's `<run>_fsw_params.json` before a run.
+    ///
+    /// - Hover collective (`closed_loop_params.m`): mass * g / (4 * kt *
+    ///   rho/rho_ref * omega_max^2) = 1.0 * 9.80665 / (4 * 15.7940 N), at the
+    ///   ISA density of the 50 m home. The hover-thrust estimator's clamps are
+    ///   half and twice that.
+    /// - `rtl_alt` (`closed_loop_mission.m`): 6 m, to keep the mission short.
+    pub fn hil_quad_x_7in() -> Self {
+        const HOVER: f32 = 0.15522784;
+        let mut p = Self::default();
+        p.pos.hover_thrust = HOVER;
+        p.ml.hover_thrust = HOVER;
+        p.ml.hte_min = 0.5 * HOVER;
+        p.ml.hte_max = 2.0 * HOVER;
+        p.ml.rtl_alt = 6.0;
+        p
+    }
+}
+
 /// The latest message from every source other than the IMU. The board (or
 /// the SIL harness) updates these whenever a new one arrives; the slow
 /// sensors are held between arrivals and the estimator detects a new

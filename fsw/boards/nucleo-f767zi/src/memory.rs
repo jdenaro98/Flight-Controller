@@ -1,5 +1,6 @@
 //! Memory setup that has to happen before the first DMA transfer: MPU
-//! regions, then the caches. Layout is in `memory.x`.
+//! regions, then the flash accelerator and the caches. Layout is in
+//! `memory.x`.
 //!
 //! embassy-stm32 does no cache maintenance for DMA. Rather than cleaning and
 //! invalidating around every transfer, every DMA buffer lives in SRAM2,
@@ -63,16 +64,32 @@ const _: () = assert!(
 // Keep the explicit "cacheable/bufferable off" visible to readers.
 const _: () = assert!(REGION1_RASR & (RASR_C | RASR_B) == 0);
 
-/// Program the MPU, then turn on the I- and D-caches. (The F7's SRAMs are
-/// always clocked, so there is no SRAM enable step as on the H723.)
+/// Program the MPU, then turn on the flash's ART accelerator and prefetch
+/// (they serve the ITCM interface, where the code runs) and the I- and
+/// D-caches. (The F7's SRAMs are always clocked, so there is no SRAM enable
+/// step as on the H723.)
 /// Call once, after `embassy_stm32::init` and before any DMA transfer.
 pub fn init(scb: &mut SCB, cpuid: &mut CPUID, mpu: &mut MPU) {
     configure_mpu(mpu);
+    enable_flash_accelerator();
 
     scb.enable_icache();
     scb.enable_dcache(cpuid);
 
     DMA_REGION_READY.store(true, Ordering::Release);
+}
+
+/// After `embassy_stm32::init`, which rewrites the whole of FLASH_ACR when it
+/// sets the wait states. The ART cache may only be reset while it is off.
+fn enable_flash_accelerator() {
+    let acr = embassy_stm32::pac::FLASH.acr();
+    acr.modify(|w| w.set_arten(false));
+    acr.modify(|w| w.set_artrst(true));
+    acr.modify(|w| w.set_artrst(false));
+    acr.modify(|w| {
+        w.set_prften(true);
+        w.set_arten(true);
+    });
 }
 
 fn configure_mpu(mpu: &mut MPU) {

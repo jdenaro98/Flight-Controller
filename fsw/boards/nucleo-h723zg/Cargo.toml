@@ -30,6 +30,12 @@ defmt = "1"
 defmt-rtt = "1"
 panic-probe = { version = "1", features = ["print-defmt"] }
 
+[features]
+# Hardware in the loop (M6, ICD-007 "HIL"): the PC's Simulink plant sends the
+# sensor frames over the link and gets the actuator commands back. Sensor and
+# RC drivers off, DShot always 0. Build with `cargo build --release --features hil`.
+hil = []
+
 [build-dependencies]
 # Reads radio.toml (build.rs).
 toml = "0.9"

@@ -5,7 +5,7 @@
 
 use fc_msgs::{
     ActuatorCommand, AllocationStatus, AttCtrlStatus, BaroSample, BatteryStatus, BenchStatus,
-    FlightMode, GpsFix, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample,
+    FlightMode, GpsFix, HilStatus, HomePosition, ImuSample, LinkStatus, LoopStatus, MagSample,
     ModeLogicStatus, PosCtrlStatus, RateCtrlStatus, RcInput, VehicleState,
 };
 use std::fmt::Write;
@@ -238,6 +238,33 @@ test_left_ms,last_event,events"
             self.test_value,
             self.test_left_ms,
             self.events
+        )
+        .unwrap();
+    }
+}
+
+/// HIL session state (M6, ICD-007 "HIL"), from `hil` builds only.
+impl CsvRow for HilStatus {
+    const FILE: &'static str = "hil_status.csv";
+    fn header() -> String {
+        "t_us,running,sim_t_us,imu_frames,other_frames,bad_frames,dropped,timeouts,\
+in_to_cmd_mean_us,in_to_cmd_max_us"
+            .into()
+    }
+    fn row(&self, out: &mut String) {
+        write!(
+            out,
+            "{},{},{},{},{},{},{},{},{},{}",
+            self.t_us,
+            self.running as u8,
+            self.sim_t_us,
+            self.imu_frames,
+            self.other_frames,
+            self.bad_frames,
+            self.dropped,
+            self.timeouts,
+            self.in_to_cmd_mean_us,
+            self.in_to_cmd_max_us
         )
         .unwrap();
     }

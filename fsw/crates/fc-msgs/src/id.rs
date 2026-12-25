@@ -62,6 +62,8 @@ pub const BATTERY_STATUS: u8 = 0x40;
 pub const LOOP_STATUS: u8 = 0x60;
 /// Bench arming gate state (FW-2 WP4), carried on the engineering link.
 pub const BENCH_STATUS: u8 = 0x61;
+/// HIL session state from the board (M6, ICD-007 "HIL").
+pub const HIL_STATUS: u8 = 0x62;
 /// Engineering link health (ICD-007).
 pub const LINK_STATUS: u8 = 0xF0;
 /// PC → board (ICD-007 uplink, FW-2 WP4): spin one motor on the bench.
@@ -72,3 +74,5 @@ pub const MOTOR_TEST_STOP: u8 = 0xF2;
 pub const PROPS_OFF_ACK: u8 = 0xF3;
 /// PC → board: the PC tool is alive (keeps a motor test running).
 pub const LINK_HEARTBEAT: u8 = 0xF4;
+/// PC → board (M6, ICD-007 "HIL"): start or stop a HIL session. HIL builds only.
+pub const HIL_CONTROL: u8 = 0xF5;
